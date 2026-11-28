@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.17.0] - 2026-11-29
+
+### What changed
+- **Synced the wrapper to the upstream NPG v2.72.10 API surface** (previously tracking v2.72.9) and refreshed the vendored `swagger.yaml` to the v2.72.10 spec so the checked-in copy matches the release this wrapper targets. The diff is additive at the enum level only: 0 paths added or removed, no field added/removed/retyped, no method changed. The single API surface change is that `block_reason` on `GET /logs` and `GET /logs/stats` gained a `blocked` value.
+- **`npg_get_logs` and `npg_get_log_stats` now document the `blocked` sentinel**: it matches *every* blocked request whatever the reason — a row carrying a stored reason, **or** a 403 that never reached an upstream (a WAF block leaves its access row at `none`). Both tools already forwarded `block_reason` verbatim, so this is a description/behaviour-contract update, not a signature change; the sentinel was already reachable and is now discoverable.
+- **Both descriptions now enumerate the 12 stored `block_reason` values** (`none`, `waf`, `bot_filter`, `rate_limit`, `geo_block`, `exploit_block`, `banned_ip`, `uri_block`, `cloud_provider_challenge`, `cloud_provider_block`, `access_denied`, `filter_subscription`) and state the upstream rule that an unrecognized value **silently drops the filter to UNFILTERED** rather than erroring — the failure mode that makes a typo'd filter look like an unfiltered result.
+- **Rewrote `npg_get_logs` paging guidance while keeping every behaviour**: `limit` ≤ 200 with `offset`, cursor valid only for the default/`created_at` sort, and `sort_by=timestamp` paging pinned by `as_of` (page 1's `data.as_of`, cursor ignored). The prose was compressed so the new enum list fits under `DESC_LEN` — the served text is 459 chars.
+- **Every changed decorator is description-only**, with no parameter added, removed, renamed or retyped, so no `description=` had to be re-derived from a signature and the publish `validate` gate sees an unchanged signature set. Tool surface is **unchanged at 324** (read 147 / standard 276 / full 324).
+- Verified at commit `1f43853` with a **HEAD-pinned local image** (`local/npg-mcp:1f43853@sha256:22927a3258ea50a9ccd4d9c57fbdc02e8e76e243589989c674e3df35262329f5`; in-container `main.py` byte-identical to the checkout and dist-info version matching the workspace `pyproject.toml`) fronting the **test** NPG stack: 33 checks, 0 failures. `block_reason=blocked` was cross-checked against the raw test API — `npg_get_log_stats` returned 2 where the unfiltered total is 112 and the raw API also returned 2 — and `npg_get_logs` returned 2 rows spanning an access row (rule 1001) **and** a modsec row (rule 942100), independently confirming the "incl WAF" claim. The sentinel missed 0 rule-hit rows, a bogus value dropped to unfiltered (112 == 112 == 112), all 13 documented enum values mapped through, and an 18-tool read regression sample was clean.
+- **Known test-data limitation, not a defect:** the test dataset stores every row with `block_reason=none`, so the 11 per-reason filters map through successfully (`success=true`, `total=0`) but cannot be proven to *discriminate* on this stack. The sentinel and the drop-to-unfiltered path are both proven; only per-reason selectivity rests on the upstream contract.
+- Release gates re-run on the release commit: AST parse OK with **324** decorated tools and 0 duplicate names; `regenerate_all_docs.py --check` exit 0 (all prose rules and `DESC_LEN` pass, longest description 460 chars); `.env.example` tier counts match `tier_allowed()` (read 147 / standard 276 / full 324).
+
+### What's new
+- `block_reason="blocked"` sentinel on `npg_get_logs` and `npg_get_log_stats` — select every blocked request, WAF blocks included, without naming each reason individually.
+- Full 12-value `block_reason` enum documented in both tool descriptions, together with the silent-drop-to-unfiltered rule for invalid values, so a filter typo is diagnosable instead of looking like an empty result set.
+- Vendored `swagger.yaml` refreshed to the upstream NPG v2.72.10 spec.
+
+### Breaking changes
+- (none) — no tool was renamed or removed, no parameter changed name, type or default, and no configuration or auth requirement changed. Every `block_reason` value that worked in 1.16.0 behaves identically; the only change to the accepted input is one additional value (`blocked`), which is additive. The one behaviour that can surprise callers is upstream, not introduced here: an unrecognized `block_reason` still returns an **unfiltered** result rather than a 400, and is now documented.
+
 ## [1.16.0] - 2026-11-28
 
 ### What changed
