@@ -3970,7 +3970,7 @@ async def npg_enable_waf_rule(host_id: str | int, rule_id: str | int) -> dict:
 
 # ── Logs ──────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_logs", description="GET access/error/WAF logs. Paging: limit (cap 200), offset; cursor (next_cursor verbatim) only for default/created_at sort. sort_by=timestamp: offset pages pinned by as_of (RFC3339, page 1's data.as_of), cursor ignored. Filters: hosts, log_type (access|error|modsec|stream=TCP/UDP), status/method, client_ip/uri/user_agent, geo, severity, rule_id, proxy_host_id, start/end (RFC3339; 24h default), search; sort_by, sort_order. No args = 24h. expand lifts cap.")
+@mcp.tool(name="npg_get_logs", description="GET access/error/WAF logs. limit≤200/offset; cursor=default sort; sort_by=timestamp pins via as_of. Filters: hosts, log_type, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap.")
 async def npg_get_logs(
     host: str | None = None,
     status: int | None = None,
@@ -4183,7 +4183,7 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET aggregated log statistics. Optional filters: log_type ('access'/'error'/'modsec'/'stream' — stream sessions count only in total_logs), host, client_ip, start_time, end_time (RFC3339 strings passed verbatim), proxy_host_id, block_reason, search. NOTES: without start_time/end_time the API defaults the window to the LAST 24 HOURS — always pass an explicit window for anything wider (e.g. start_time=<RFC3339 7d ago>). expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream only in total_logs), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. No start/end=LAST 24 HOURS. expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,
