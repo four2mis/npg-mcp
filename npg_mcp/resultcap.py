@@ -41,7 +41,9 @@ Contract
   the cap entirely for that one call and returns the complete payload. It is a
   real tool parameter (declared in each capped tool's signature, so MCP clients
   see it in ``tools/list``) and is popped before the tool body runs, so it is
-  never forwarded to the NPG API.
+  never forwarded to the NPG API. A body that wants *optional detail* keyed on
+  ``expand`` (rather than just a bigger cap) reads :func:`expand_requested`,
+  which the wrapper sets for the duration of the call.
 * ``npg_download_log_file`` is exempt: it already carries its own 256 KB cap
   with ``truncated``/``total_bytes``/``returned_bytes``/``hint`` metadata and
   pages through ``npg_view_log_file``.
@@ -64,6 +66,7 @@ import inspect
 import json
 import logging
 import os
+from contextvars import ContextVar
 from typing import Any
 
 logger = logging.getLogger("npg_mcp.resultcap")
@@ -76,6 +79,20 @@ _MAX_MAX_RESULT_CHARS = 8_000_000
 
 # Tool-parameter name that lifts the cap for a single call.
 EXPAND_PARAM = "expand"
+# Whether the call in flight was made with ``expand=true``. The wrapper pops the
+# parameter before the body runs (it must never reach the NPG API), so a body
+# that offers optional detail keyed on ``expand`` — e.g. the hidden-tool-name
+# list in ``npg_get_server_info`` — reads :func:`expand_requested` instead of its
+# own already-consumed parameter. Default False keeps direct body calls (tests,
+# embedded use) working when they pass ``expand`` explicitly.
+_expand_requested: ContextVar[bool] = ContextVar("npg_expand_requested", default=False)
+
+
+def expand_requested() -> bool:
+    """Return True when the current tool call was made with ``expand=true``."""
+    return _expand_requested.get()
+
+
 # Envelope key carrying the truncation metadata.
 TRUNCATED_KEY = "truncated"
 # Attribute stamped on a wrapped tool function so double instrumentation is a
@@ -389,7 +406,13 @@ def _wrap(fn, tool_name: str, params: frozenset[str]):
     @functools.wraps(fn)
     async def capped(*args, **kwargs):
         expand = bool(kwargs.pop(EXPAND_PARAM, False))
-        result = await fn(*args, **kwargs)
+        # Publish the flag for bodies that key optional detail on it, then
+        # restore the previous value so concurrent/nested calls stay isolated.
+        token = _expand_requested.set(expand)
+        try:
+            result = await fn(*args, **kwargs)
+        finally:
+            _expand_requested.reset(token)
         if expand:
             return result
         return cap_result(result, tool_name=tool_name, params=params)

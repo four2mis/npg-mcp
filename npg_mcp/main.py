@@ -6941,17 +6941,82 @@ async def npg_get_status(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_server_info", description="GET server self-info: the bridged NPG version, API base URL, MCP tool count, dry-run flag, and NPG reachability. Call FIRST when behavior looks version-dependent (e.g. a field fixed in a newer NPG release) or when diagnosing errors — error 'hint' fields point here. Read-only; never mutates anything. expand=true lifts the result cap.")
+def _tool_tier_report(expand: bool = False) -> dict:
+    """Derive the effective tool-tier snapshot from the tier classifier.
+
+    Every count comes from :func:`npg_mcp.toolsets.tier_allowed` over the
+    decorator-discovered name set — the destructive-name regex and the read
+    allowlist/denylist are NEVER re-implemented here, because a local copy is
+    exactly how the tier contract has drifted before.
+
+    Returns ``{"tool_tier", "tool_tier_source", "tools_by_tier",
+    "tools_hidden_by_tier", "tools_hidden_names"}``. The name list is the only
+    unbounded part, so it is returned only when *expand* is set (and there is
+    something hidden); the counts are always present. If the source cannot be
+    read, the counts degrade to ``None`` rather than reporting a false zero.
+    """
+    tier = toolsets.resolve_level()
+    raw_env = os.environ.get(toolsets.LEVEL_ENV, "").strip()
+    if not raw_env:
+        # Unset or empty — the documented default level is in force.
+        source = "default"
+    elif raw_env.lower() in toolsets.VALID_LEVELS:
+        source = "env"
+    else:
+        # Set but unrecognized: resolve_level() silently fell back to full, so
+        # the running tier is NOT what .env asks for. Say so.
+        source = "env_invalid"
+    try:
+        names = set(toolsets._discover_tool_names())
+    except Exception:  # pragma: no cover - defensive: discovery never raises today
+        names = set()
+    if not names:  # pragma: no cover - defensive: unreadable main.py
+        return {
+            "tool_tier": tier,
+            "tool_tier_source": source,
+            "tools_by_tier": None,
+            "tools_hidden_by_tier": None,
+            "tools_hidden_names": None,
+        }
+    by_tier = {
+        level: len(toolsets.tier_allowed(names, level))
+        for level in toolsets.VALID_LEVELS
+    }
+    hidden = sorted(names - toolsets.tier_allowed(names, tier))
+    want_names = expand or resultcap.expand_requested()
+    return {
+        "tool_tier": tier,
+        "tool_tier_source": source,
+        "tools_by_tier": by_tier,
+        "tools_hidden_by_tier": len(hidden),
+        "tools_hidden_names": hidden if (want_names and hidden) else None,
+    }
+
+
+@mcp.tool(name="npg_get_server_info", description="GET server self-info: the bridged NPG version, API base URL, MCP tool count, dry-run flag, NPG reachability, and the EFFECTIVE tool tier — tool_tier, tool_tier_source (env|default|env_invalid), tools_by_tier {read,standard,full}, tools_hidden_by_tier. Call FIRST when a tool looks 'missing': a hidden tool is neither listed nor callable. expand=true lists tools_hidden_names. Read-only.")
 async def npg_get_server_info(expand: bool = False) -> dict:
     """Compose MCP-side and NPG-side server facts in one read-only result.
 
     Returns ``{"success": True, "data": {"npg_version", "api_base_url",
-    "mcp_tool_count", "npg_dry_run", "npg_reachable"}}``. The NPG version comes
+    "mcp_tool_count", "npg_dry_run", "npg_reachable", "tool_tier",
+    "tool_tier_source", "tools_by_tier", "tools_hidden_by_tier",
+    "tools_hidden_names"}}``. The NPG version comes
     from GET /api/v1/health/detailed (``version`` field); if that call fails the
     result still succeeds with ``npg_version: None`` and ``npg_reachable:
     False`` so agents can distinguish "old NPG" from "NPG unreachable".
     ``mcp_tool_count`` is derived from the registered ``@mcp.tool`` decorators
     (the same source of truth the tool-count checks use).
+
+    ``tool_tier`` is the level actually applied at boot (``NPG_TOOL_LEVEL``
+    after :func:`npg_mcp.toolsets.resolve_level` normalization) and
+    ``tools_hidden_by_tier`` is how many tools that level unregistered — a
+    hidden tool is neither listed nor callable, so this is the answer to "why
+    does ``tool_search`` say not_found for a tool that ships in the image".
+    ``tools_by_tier`` is the per-level size of the whole surface (independent of
+    the running level); ``mcp_tool_count`` equals
+    ``tools_by_tier[tool_tier]`` unless ``NPG_TOOL_SCOPE_FILTER`` also hid
+    tools. Hidden names are listed only on request (``expand=true``) — the list
+    is the one unbounded field here.
     """
     registered = 0
     try:
@@ -6971,16 +7036,15 @@ async def npg_get_server_info(expand: bool = False) -> dict:
     except Exception:
         version = None
         reachable = False
-    return {
-        "success": True,
-        "data": {
-            "npg_version": version,
-            "api_base_url": client_mod.get_base_url(),
-            "mcp_tool_count": registered,
-            "npg_dry_run": client_mod.dry_run_enabled(),
-            "npg_reachable": reachable,
-        },
+    data = {
+        "npg_version": version,
+        "api_base_url": client_mod.get_base_url(),
+        "mcp_tool_count": registered,
+        "npg_dry_run": client_mod.dry_run_enabled(),
+        "npg_reachable": reachable,
     }
+    data.update(_tool_tier_report(expand))
+    return {"success": True, "data": data}
 
 @mcp.tool(name="npg_get_stack_features", description="REPORT-ONLY probe of optional NPG feature families: Cloudflare tunnel, global fail2ban/WAF/challenge/GeoIP flags, counts of SSO/DNS/cloud providers + DDNS records + notification channels. Each family probes separately — a 403/absent endpoint returns readable=false + http_status as DATA, not an error. hidden_by_scope lists tools NPG_TOOL_SCOPE_FILTER hid at boot (null when off). Use npg_get_*/npg_list_* for detail. expand=true lifts the result cap.")
 async def npg_get_stack_features(expand: bool = False) -> dict:

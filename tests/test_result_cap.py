@@ -42,6 +42,10 @@ def _size(value) -> int:
     return len(_dumps(value))
 
 
+def _run_async(coro):
+    return asyncio.run(coro)
+
+
 LIMIT = 4096
 
 
@@ -399,3 +403,41 @@ class TestInstrumentation:
             _tool_manager = _TM()
 
         assert resultcap.instrument_tools(Broken()) == 0
+
+
+class TestExpandRequestedFlag:
+    """The wrapper pops ``expand`` before the body, so it republishes it.
+
+    A body that offers optional detail keyed on ``expand`` (e.g.
+    ``npg_get_server_info``'s hidden-tool-name list) reads
+    :func:`resultcap.expand_requested`; the flag must be per-call and reset
+    afterwards so one call cannot leak into the next.
+    """
+
+    def test_flag_visible_to_the_body_and_reset_after(self):
+        seen: list[tuple[bool, bool]] = []
+
+        async def body(expand: bool = False):
+            # The parameter arrives at its default: the wrapper popped it.
+            seen.append((expand, resultcap.expand_requested()))
+            return {"success": True, "data": {}}
+
+        wrapped = resultcap._wrap(body, "npg_fake_expand", frozenset())
+
+        _run_async(wrapped())
+        _run_async(wrapped(expand=True))
+        _run_async(wrapped())
+
+        assert seen == [(False, False), (False, True), (False, False)]
+        # Nothing leaks out of the wrapped call.
+        assert resultcap.expand_requested() is False
+
+    def test_flag_resets_even_when_the_body_raises(self):
+        async def boom(expand: bool = False):
+            raise RuntimeError("tool blew up")
+
+        wrapped = resultcap._wrap(boom, "npg_fake_boom", frozenset())
+        with pytest.raises(RuntimeError):
+            _run_async(wrapped(expand=True))
+        assert resultcap.expand_requested() is False
+
