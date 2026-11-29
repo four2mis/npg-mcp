@@ -285,7 +285,8 @@ class TestInstrumentation:
     def test_tool_count_and_read_tier_unchanged(self):
         names = toolsets._discover_tool_names()
         assert len(names) == 325
-        assert len(toolsets.tier_allowed(names, "read")) == 148
+        # 148 → 150: pure-GET bulk reads admitted by _READ_TIER_ALLOWLIST.
+        assert len(toolsets.tier_allowed(names, "read")) == 150
         assert len(toolsets.tier_allowed(names, "standard")) == 277
         assert len(toolsets.tier_allowed(names, "full")) == 325
 

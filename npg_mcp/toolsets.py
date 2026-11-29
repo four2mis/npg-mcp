@@ -4,7 +4,9 @@ Users can vary the number and scope of tools exposed to the MCP client by
 setting ``NPG_TOOL_LEVEL`` in the environment (e.g. in ``.env``):
 
 * ``read``     — read-only tools (GET-only namespaces: get/list/view/
-                 download/check/detect), minus the documented
+                 download/check/detect), plus the documented
+                 ``_READ_TIER_ALLOWLIST`` pure-GET tools whose names fall
+                 outside that convention, minus the documented
                  ``_READ_TIER_DENYLIST`` probes whose names follow that
                  convention but whose bodies issue a mutating verb or write.
                  For monitoring or read-only agents that must not mutate NPG
@@ -28,6 +30,15 @@ mutating HTTP verb or write to the NPG instance. Every such tool is listed in
 contract — "must not mutate NPG state" — holds for every tool it exposes.
 Excluding beats renaming: renaming is a breaking change for every MCP client
 and for the hundreds of descriptions that cross-reference tool names.
+
+The mirror-image gap is a tool whose body is pure GET but whose name falls
+outside the convention — every ``npg_bulk_*`` tool does, because the verb
+carries no prefix information there. ``_READ_TIER_ALLOWLIST`` admits the two
+that only read (``npg_bulk_get_proxy_host_full``, ``npg_bulk_export_proxy_hosts``)
+so a monitoring agent can make ONE fleet call instead of N per-host calls.
+Membership is re-proved by a test that asserts each entry's AST-derived verbs
+are exactly ``{"get"}``, so a body that grows a write fails CI rather than
+silently widening a tier that promises not to mutate.
 
 Destructive-tool naming convention
 ----------------------------------
@@ -99,6 +110,24 @@ VALID_LEVELS = ("read", "standard", "full")
 # npg_mcp/main.py naming contract, which is a convention rather than proof:
 # the denylist carries the probes that break it.
 _READ_NAME_RE = re.compile(r"^npg_(get|list|view|download|check|detect)")
+
+# Names that do NOT match _READ_NAME_RE but ARE pure reads, so the read tier
+# must expose them. Each entry is documented with the proof it issues only GET
+# — a test (tests/test_toolsets.py) asserts the AST-derived verbs of every
+# entry are exactly {"get"}, so adding a write to one of these bodies fails CI
+# instead of silently breaking the read tier's no-mutation contract.
+# Keep this enumerated rather than deriving it from "all verbs are GET": an
+# inferred set would silently change whenever a body gains or loses an HTTP
+# call, which is far harder to review than a two-line list.
+_READ_TIER_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        # GETs the per-host section endpoints for each requested host;
+        # never writes (single route: GET /proxy-hosts/{id} + section GETs).
+        "npg_bulk_get_proxy_host_full",
+        # GETs each host's sections to build the export bundle; never writes.
+        "npg_bulk_export_proxy_hosts",
+    }
+)
 
 # Names that match _READ_NAME_RE but must NOT be exposed at the ``read`` level.
 # The read tier promises "monitoring agents that must not mutate NPG state",
@@ -206,11 +235,14 @@ def tier_allowed(tool_names: set[str], level: str) -> set[str]:
         return set(tool_names)
     if level == "standard":
         return {n for n in tool_names if n not in DESTRUCTIVE_TOOLS}
-    # read — name convention minus the documented side-effecting probes
+    # read — name convention (plus the documented pure-GET allowlist) minus
+    # the documented side-effecting probes. A name in both lists is excluded:
+    # the denylist wins.
     return {
         n
         for n in tool_names
-        if _READ_NAME_RE.match(n) and n not in _READ_TIER_DENYLIST
+        if (_READ_NAME_RE.match(n) or n in _READ_TIER_ALLOWLIST)
+        and n not in _READ_TIER_DENYLIST
     }
 
 

@@ -273,7 +273,7 @@ class TestDerivedClassification:
         assert verbs["npg_bulk_export_proxy_hosts"] == frozenset({"get"})
         assert verbs["npg_export_proxy_host"] == frozenset({"get"})
 
-    def test_tool_is_read_only_and_in_the_higher_tiers(self):
+    def test_tool_is_read_only_and_in_all_tiers(self):
         from npg_mcp.toolsets import _discover_tool_names, annotations_for, tier_allowed
 
         annotations = annotations_for("npg_bulk_export_proxy_hosts")
@@ -281,6 +281,8 @@ class TestDerivedClassification:
         assert annotations.readOnlyHint is True
 
         names = _discover_tool_names()
-        assert "npg_bulk_export_proxy_hosts" not in tier_allowed(names, "read")
+        # Pure GET, so admitted to the read tier via _READ_TIER_ALLOWLIST
+        # (its bulk_ prefix falls outside the read naming convention).
+        assert "npg_bulk_export_proxy_hosts" in tier_allowed(names, "read")
         assert "npg_bulk_export_proxy_hosts" in tier_allowed(names, "standard")
         assert "npg_bulk_export_proxy_hosts" in tier_allowed(names, "full")

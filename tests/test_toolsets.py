@@ -130,6 +130,100 @@ class TestTierAllowed:
         for name in _READ_TIER_DENYLIST:
             assert name in all_tools, name
 
+    def test_read_tier_allowlist_entries(self):
+        """Pure-GET tools whose names fall outside the read prefix convention."""
+        from npg_mcp.toolsets import _READ_TIER_ALLOWLIST
+
+        assert _READ_TIER_ALLOWLIST == frozenset(
+            {
+                "npg_bulk_get_proxy_host_full",
+                "npg_bulk_export_proxy_hosts",
+            }
+        )
+        for name in _READ_TIER_ALLOWLIST:
+            # admitted at read, and unchanged at the higher tiers
+            assert tier_allowed({name}, "read") == {name}
+            assert tier_allowed({name}, "standard") == {name}
+            assert tier_allowed({name}, "full") == {name}
+
+    def test_read_tier_allowlist_entries_exist_in_main(self):
+        # A dead allowlist entry would silently stop admitting anything.
+        from npg_mcp.toolsets import _READ_TIER_ALLOWLIST, _discover_tool_names
+
+        all_tools = _discover_tool_names()
+        for name in _READ_TIER_ALLOWLIST:
+            assert name in all_tools, name
+
+    def test_read_tier_allowlist_entries_do_not_match_read_regex(self):
+        # An allowlist entry the read regex already matches is redundant: the
+        # regex would admit it anyway, so it belongs in the denylist logic
+        # instead. Guards against the allowlist quietly growing prefix-named
+        # entries that change nothing.
+        from npg_mcp.toolsets import _READ_NAME_RE, _READ_TIER_ALLOWLIST
+
+        for name in _READ_TIER_ALLOWLIST:
+            assert not _READ_NAME_RE.match(name), name
+
+    def test_read_tier_allowlist_disjoint_from_denylist(self):
+        # A name in both lists is excluded (denylist wins), which would make
+        # the allowlist entry a contradiction. Fail loudly instead.
+        from npg_mcp.toolsets import _READ_TIER_ALLOWLIST, _READ_TIER_DENYLIST
+
+        assert _READ_TIER_ALLOWLIST & _READ_TIER_DENYLIST == frozenset()
+
+    def test_read_tier_allowlist_verbs_are_get_only(self):
+        """The read tier's no-mutation contract, re-proved per allowlist entry.
+
+        ``_tool_verbs()`` AST-harvests the HTTP verbs each tool body calls
+        (following private module-level helpers). Both admitted bulk reads are
+        pure GET today; if a future edit adds a POST/PUT/DELETE to either
+        body, this fails and the allowlist entry must be revisited — that is
+        what keeps ``read`` safe rather than merely conventionally named.
+        """
+        from npg_mcp.toolsets import _READ_TIER_ALLOWLIST, _tool_verbs
+
+        verbs = _tool_verbs()
+        for name in sorted(_READ_TIER_ALLOWLIST):
+            assert verbs.get(name) == frozenset({"get"}), (name, verbs.get(name))
+
+    def test_read_tier_allowlist_admits_exactly_the_two_bulk_reads(self):
+        """No accidental widening: read == (regex matches - denylist) | allowlist.
+
+        Recomputed from the live ``npg_mcp/main.py`` tool names, so any bulk
+        write tool (``npg_bulk_update_*``, ``npg_bulk_add_*``, …) staying out
+        of ``read`` is asserted, not assumed.
+        """
+        from npg_mcp.toolsets import (
+            _READ_NAME_RE,
+            _READ_TIER_ALLOWLIST,
+            _READ_TIER_DENYLIST,
+            _discover_tool_names,
+        )
+
+        all_tools = _discover_tool_names()
+        expected = {
+            n
+            for n in all_tools
+            if (_READ_NAME_RE.match(n) or n in _READ_TIER_ALLOWLIST)
+            and n not in _READ_TIER_DENYLIST
+        }
+        assert tier_allowed(all_tools, "read") == expected
+        # explicit negative proofs for the whole bulk_* family
+        read = tier_allowed(all_tools, "read")
+        assert {"npg_bulk_get_proxy_host_full", "npg_bulk_export_proxy_hosts"} <= read
+        for name in (
+            "npg_bulk_update_proxy_hosts",
+            "npg_bulk_delete_proxy_hosts",
+            "npg_bulk_add_uri_block_rule",
+            "npg_bulk_import_proxy_hosts",
+            "npg_bulk_renew_certificates",
+            "npg_bulk_set_proxy_hosts_enabled",
+            "npg_bulk_apply_certificate",
+            "npg_bulk_unban_ips",
+        ):
+            assert name in all_tools, name
+            assert name not in read, name
+
     def test_read_excludes_all_mutations(self):
         allowed = tier_allowed(_sample_tools(), "read")
         for mut in (
@@ -241,7 +335,10 @@ class TestDerivedDestructiveTools:
 
         all_tools = _discover_tool_names()
         assert len(tier_allowed(all_tools, "standard")) == 277
-        assert len(tier_allowed(all_tools, "read")) == 148
+        # 148 → 150: the two pure-GET bulk reads admitted via
+        # _READ_TIER_ALLOWLIST (npg_bulk_get_proxy_host_full,
+        # npg_bulk_export_proxy_hosts).
+        assert len(tier_allowed(all_tools, "read")) == 150
         assert len(tier_allowed(all_tools, "full")) == 325
 
     def test_read_tier_has_no_mutating_verbs(self):
