@@ -1404,6 +1404,206 @@ async def npg_get_proxy_host_diagnosis(host_id: str | int, sections: list[str] |
     except Exception as e:
         return _error_result(e)
 
+
+@mcp.tool(name="npg_get_proxy_hosts_diagnosis", description="GET ranked misconfig findings (critical/warning/info) for MANY proxy hosts in one call — fleet-wide form of npg_get_proxy_host_diagnosis, findings only (raw sections: npg_bulk_get_proxy_host_full). REQUIRED: host_ids (list, max 50). OPTIONAL: sections subset of the 11 section names; severities filter (critical/warning/info; empty rejected). Failed hosts go to hosts_failed; one bad host never aborts the batch. Read-only. expand=true lifts the cap.")
+async def npg_get_proxy_hosts_diagnosis(
+    host_ids: list[str | int],
+    sections: list[str] | None = None,
+    severities: list[str] | None = None,
+    expand: bool = False,
+) -> dict:
+    """Report misconfigurations across MANY proxy hosts in one call.
+
+    Fleet-wide form of :func:`npg_get_proxy_host_diagnosis`: the same 11
+    section GETs and the same pure :func:`_diagnose_proxy_host_sections`
+    checks, run per host, but only the ranked findings come back — the raw
+    section payloads would be far too large to read by hand for a whole fleet
+    (``npg_bulk_get_proxy_host_full`` is that raw view).
+
+    Read-only: every request is a GET, so the tool is valid in the ``read``
+    tool tier. ``expand`` follows the shared read-tool contract and only lifts
+    the result cap (the cap wrapper consumes it before this body runs).
+
+    Failure isolation is two-level, identical to the other bulk tools: one bad
+    host never aborts the batch (its id lands in ``data.hosts_failed`` with the
+    status-classified ``error`` + ``hint``), and one unavailable section only
+    degrades that host's diagnosis into a ``section_unavailable`` warning. A
+    host whose core ``host`` GET failed (nonexistent id) has no config to
+    diagnose, so it counts as a failed host rather than a pile of section
+    warnings.
+
+    ``severities`` filters the returned ``findings`` AND the ``counts`` block,
+    so the two always agree; an explicitly empty list is rejected (ambiguous)
+    instead of being silently treated as "no filter". Top-level
+    ``sections_checked`` lists the sections fetched successfully for EVERY
+    checked host and ``sections_failed`` any section that failed for at least
+    one host — per-host detail stays in ``hosts``.
+    """
+    try:
+        _validate_required("host_ids", host_ids)
+        if len(host_ids) > _BULK_HOST_LIMIT:
+            raise ValueError(
+                f"host_ids exceeds the limit of {_BULK_HOST_LIMIT} hosts per bulk call "
+                f"(got {len(host_ids)})"
+            )
+        # Validate the section names ONCE against a representative map: an
+        # unknown name must raise a single clear error, not one per host.
+        if sections is not None:
+            _select_section_paths(_proxy_host_section_paths("validation"), sections)
+        severity_filter: frozenset[str] | None = None
+        if severities is not None:
+            _validate_required("severities", severities)
+            invalid_severities = sorted(
+                {s for s in severities if s not in _DIAG_SEVERITIES}
+            )
+            if invalid_severities:
+                raise ValueError(
+                    f"Invalid severity value(s): {invalid_severities}. "
+                    f"Valid severities: {list(_DIAG_SEVERITIES)}"
+                )
+            severity_filter = frozenset(severities)
+        c = _get_client()
+
+        # Dedupe on the URL-encoded id in first-seen order (the same key each
+        # section URL interpolates) and keep the raw spelling for the response
+        # — identical contract to npg_bulk_get_proxy_host_full.
+        seen: set[str] = set()
+        ordered: list[tuple[str, str]] = []
+        for host_id in host_ids:
+            key = _id_path(host_id)
+            if key not in seen:
+                seen.add(key)
+                ordered.append((key, _id_str(host_id)))
+
+        async def _one(hid: str, display: str) -> tuple[str, dict]:
+            try:
+                section_paths = _proxy_host_section_paths(hid)
+                if sections is not None:
+                    section_paths = _select_section_paths(section_paths, sections)
+
+                async def _fetch(section: str, path: str):
+                    try:
+                        return section, {"success": True, "data": await _api(c.get, path)}
+                    except Exception as se:
+                        return section, {"success": False, "error": str(se), "hint": _error_hint(se)}
+
+                results = await _gather_bounded(
+                    _BULK_SECTION_CONCURRENCY,
+                    [_fetch(section, path) for section, path in section_paths.items()],
+                )
+                payloads: dict = {}
+                failed: list[str] = []
+                host_error: dict | None = None
+                for section, envelope in results:
+                    if envelope["success"]:
+                        payloads[section] = envelope["data"]
+                    else:
+                        failed.append(section)
+                        if section == "host":
+                            host_error = envelope
+                # No host config -> nothing to diagnose. Escalate the whole
+                # per-host entry to a failure (mirrors npg_bulk_get_proxy_host_full)
+                # and reuse the section-level, status-classified hint.
+                if host_error is not None:
+                    error_text = host_error.get("error", "host section failed")
+                    return display, {
+                        "host_id": display,
+                        "success": False,
+                        "error": error_text,
+                        "hint": host_error.get("hint") or _error_hint(RuntimeError(error_text)),
+                    }
+                findings = _diagnose_proxy_host_sections(payloads, failed)
+                if severity_filter is not None:
+                    findings = [f for f in findings if f["severity"] in severity_filter]
+                host_section = payloads.get("host")
+                host: dict = host_section if isinstance(host_section, dict) else {}
+                domain_names = host.get("domain_names") or []
+                # Flatten with the host identity attached so a caller never has
+                # to join findings against the per-host summaries.
+                annotated = [
+                    {"host_id": display, "domain_names": domain_names, **finding}
+                    for finding in findings
+                ]
+                summary = {
+                    "host_id": display,
+                    "domain_names": domain_names,
+                    "counts": {
+                        severity: sum(1 for f in findings if f["severity"] == severity)
+                        for severity in _DIAG_SEVERITIES
+                    },
+                    "sections_checked": [s for s in section_paths if s not in failed],
+                    "sections_failed": failed,
+                }
+                return display, {"success": True, "findings": annotated, "summary": summary}
+            except Exception as he:
+                entry = {"host_id": display, "success": False}
+                _entry_error(entry, he)
+                return display, entry
+
+        # Same two-level bounded fan-out as npg_bulk_get_proxy_host_full:
+        # <=16 host workers, each holding <=8 section GETs at once.
+        results = await _gather_bounded(
+            _BULK_HOST_CONCURRENCY, (_one(hid, disp) for hid, disp in ordered)
+        )
+        hosts: list[dict] = []
+        hosts_failed: list[dict] = []
+        all_findings: list[dict] = []
+        for display, entry in results:
+            if entry.get("success"):
+                hosts.append(entry["summary"])
+                all_findings.extend(entry["findings"])
+            else:
+                hosts_failed.append(
+                    {
+                        "host_id": entry.get("host_id", display),
+                        "error": entry.get("error", ""),
+                        "hint": entry.get("hint", ""),
+                    }
+                )
+
+        # Deterministic order: severity rank, then host id, then the canonical
+        # section order, then the check name — the single-host tool's sort with
+        # host identity as the tiebreaker.
+        severity_rank = {name: i for i, name in enumerate(_DIAG_SEVERITIES)}
+        section_rank = {name: i for i, name in enumerate(_PROXY_HOST_SECTION_NAMES)}
+        all_findings.sort(
+            key=lambda f: (
+                severity_rank.get(f["severity"], len(severity_rank)),
+                f["host_id"],
+                section_rank.get(f["section"], len(section_rank)),
+                f["check"],
+            )
+        )
+        hosts.sort(key=lambda h: h["host_id"])
+        hosts_failed.sort(key=lambda h: h["host_id"])
+
+        requested = [
+            s
+            for s in _PROXY_HOST_SECTION_NAMES
+            if sections is None or s in set(sections)
+        ]
+        sections_checked = [
+            s for s in requested if all(s in h["sections_checked"] for h in hosts)
+        ]
+        sections_failed = [
+            s for s in requested if any(s in h["sections_failed"] for h in hosts)
+        ]
+        data: dict = {
+            "hosts_checked": len(hosts),
+            "hosts_failed": hosts_failed,
+            "counts": {
+                severity: sum(1 for f in all_findings if f["severity"] == severity)
+                for severity in _DIAG_SEVERITIES
+            },
+            "findings": all_findings,
+            "sections_checked": sections_checked,
+            "sections_failed": sections_failed,
+            "hosts": hosts,
+        }
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
 @mcp.tool(name="npg_create_proxy_host", description="CREATE a reverse proxy. REQUIRED: domain_names, forward_host, forward_port. Omitted fields inherit global defaults; hardcoded true: enabled, ssl_forced, ssl_http2, block_exploits, waf_use_global; proxy_type='http'. Also: tags (<=10, lowercased, <=32 chars, alnum/._-), ssl (ssl_http3), cache, timeouts, buffering, access, auth, ddns, stream_*; WAF tuning when waf_use_global=false: waf_mode (detection|blocking), waf_paranoia_level, waf_anomaly_threshold.")
 async def npg_create_proxy_host(
     domain_names: list[str],

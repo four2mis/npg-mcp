@@ -97,6 +97,12 @@ MANUAL_OVERRIDES: dict[str, tuple[tuple[str, ...], str]] = {
         "see them); read-only by construction — it must never issue the "
         "POST-based npg_test_proxy_host probe",
     ),
+    "npg_get_proxy_hosts_diagnosis": (
+        ("proxy:read", "waf:read"),
+        "fleet-wide form of npg_get_proxy_host_diagnosis: per-host fan-out over "
+        "the same 11 section GETs (paths built by _proxy_host_section_paths at "
+        "runtime, so the AST cannot see them); read-only by construction",
+    ),
     "npg_export_proxy_host": (
         ("proxy:read", "waf:read"),
         "composes the same 11 sections as npg_get_proxy_host_full (read-only)",

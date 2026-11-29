@@ -541,6 +541,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "npg_get_proxy_host_security_headers": ("proxy:read",),
     "npg_get_proxy_host_upstream": ("proxy:read",),
     "npg_get_proxy_host_uri_block": ("proxy:read",),
+    "npg_get_proxy_hosts_diagnosis": ("proxy:read", "waf:read"),
     "npg_get_public_ui_settings": (),
     "npg_get_raw_log_reclaim": ("settings:read",),
     "npg_get_redirect_host": ("redirect:read",),

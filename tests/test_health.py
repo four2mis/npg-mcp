@@ -156,7 +156,8 @@ class TestHealthIsNotAnMCPTool:
         names = main_mod.mcp._tool_manager.list_tools()
         # 321 → 324: NPG v2.71.0/2.71.1 sync — npg_get_error_pages,
         # npg_set_error_page, npg_reset_error_page (custom error pages).
-        assert len(names) == 324
+        # 324 → 325: npg_get_proxy_hosts_diagnosis (fleet-wide diagnosis).
+        assert len(names) == 325
 
 
 class TestAccessLogRequestId:
