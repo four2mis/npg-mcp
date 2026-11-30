@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.19.0] - 2026-12-01
+
+### What changed
+- **Synced the wrapper to the upstream NPG v2.72.11 API surface** (previously tracking v2.72.10) and refreshed the vendored `swagger.yaml` so the checked-in copy matches the release this wrapper targets. The diff is additive only: 0 paths added or removed, no field removed or retyped, no method changed. The API-side changes are two new `ProxyHostTestResult` fields (`via_nginx`, `public_url_error`) and rewritten prose for the two test endpoints, which together resolve a reporting hazard: a test that could not reach the domain's public address was indistinguishable from a passing public-path test.
+- **`npg_test_proxy_host` now documents the nginx-fallback path** (`390 → 454` chars). When the domain's public address cannot be reached from the server — a router without NAT loopback, a LAN-only name — upstream 2.72.11 sends the GET to NPG's nginx directly with the domain as `Host` and SNI, and the result carries `via_nginx: true` with `public_url_error` explaining what failed. The description states both keys, and states the rule that they are **never** set when an explicit `url` was supplied, so a fallback result cannot be misread as a real public-path pass.
+- **`npg_probe_upstream` now documents the netns semantics that decide what its `status` means** (`375 → 392` chars). A loopback `forward_host` (`127.0.0.1`, `::1`, `localhost`) is the machine nginx runs on, so on 2.72.11 it is dialled from inside the nginx container only — the API container cannot answer for it. Before 2.72.11 this class of dial could self-test the API container and read green while the backend was down, so the description now tells a caller to read a loopback probe as nginx-side evidence rather than API-side.
+- **No code change was needed.** Both tools are `{"success": True, "data": data}` passthroughs, so the new response keys surface verbatim from the upstream payload. Nothing was added, removed, renamed or retyped: no signature change, no route change, no tier movement, and the tool surface is **unchanged at 325** (read 150 / standard 277 / full 325).
+- Verified at commit `9b11ba5` against a **HEAD-pinned local image** (`local/npg-mcp:9b11ba5@sha256:7feede859f50fea6e51f1b835d3791222cc6a856366d46627b1b7a9aa6c2fef8`; in-container `main.py` sha256 byte-identical to the checkout) fronting the **test** NPG stack at API 2.72.11 — never prod: 20/20 live checks, 0 failures. The served `tools/list` is set-identical to source (325, neither direction has extras), both changed descriptions are byte-identical to the source at 454 and 392 chars, and neither tool's schema changed.
+- The two touched tools were exercised for real rather than assumed: `npg_probe_upstream` on a loopback `forward_host` returned `status=ok` when dialled from the nginx host netns while the same port was refused from inside the npg-api container — exactly the 2.72.11 semantics the new description describes; `npg_test_proxy_host` returned the DNS-failure data path (`data.error` = cannot resolve), honoured an explicit absolute `url` (real `status_code` from the test API), and still rejected a bare path in local validation.
+- Release gates re-run on the release commit: AST parse OK with **325** decorated tools and 0 duplicate names; `ruff` clean; `mypy` clean (8 source files); `pytest` **815 passed**; `regenerate_all_docs.py --check` exit 0 (all prose rules and `DESC_LEN` pass, longest description 460 chars); `.env.example` tier counts match `tier_allowed()` (read 150 / standard 277 / full 325).
+- **Test-stack note:** the deployed `npg-test-mcp` at `:8082` still runs an older published image, so it was not used as evidence for this change; verification ran against the HEAD-pinned image above. The disposable stack was left pristine (0 proxy hosts) and no production target was touched.
+
+### What's new
+- `via_nginx` and `public_url_error` in `npg_test_proxy_host` responses (upstream 2.72.11) — tells a caller that the test was answered by NPG's own nginx instead of the public path, and why the public address failed, instead of silently returning a green-looking result.
+- Loopback-upstream netns rule documented on `npg_probe_upstream`: a `forward_host` of `127.0.0.1`/`::1`/`localhost` is probed from inside the nginx container, so its `status` is evidence about the nginx host, not about the API container.
+- Vendored `swagger.yaml` refreshed to the upstream NPG v2.72.11 spec.
+
+### Breaking changes
+- (none) — this release is documentation and vendored-spec only. No tool was added, renamed, removed or retyped, no parameter changed name, type or default, and no auth or configuration requirement changed. Every tool returns the same payload shape as 1.18.0 plus the two new response fields that upstream 2.72.11 adds to `POST /proxy-hosts/{id}/test`, which clients must tolerate as additional keys.
+
 ## [1.18.0] - 2026-11-30
 
 ### What changed
