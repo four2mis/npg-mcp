@@ -1871,7 +1871,7 @@ async def npg_delete_proxy_host(host_id: str | int) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_test_proxy_host", description="RUN the full end-to-end test through a proxy host (POST /proxy-hosts/{id}/test): live GET with SSL, HTTP/2-3, cache and security-header findings plus DDNS. REQUIRED: host_id. Optional url: absolute http(s) URL sent as a QUERY param and requested verbatim instead of the default {http|https}://{first domain}/ (a bare path is rejected). For a fast upstream-only probe use npg_probe_upstream.")
+@mcp.tool(name="npg_test_proxy_host", description="RUN the full end-to-end test through a proxy host (POST /proxy-hosts/{id}/test): live GET with SSL, HTTP/2-3, cache and security-header findings plus DDNS. REQUIRED: host_id. Optional url: absolute http(s) URL sent as a QUERY param, requested verbatim (bare path rejected). via_nginx=true = the public address was unreachable, so nginx answered instead (public_url_error says why); never set with an explicit url. Upstream-only probe: npg_probe_upstream.")
 async def npg_test_proxy_host(host_id: str | int, url: str | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -2889,7 +2889,7 @@ async def npg_bulk_renew_certificates(cert_ids: list[str | int]) -> dict:
 
 # ── Nginx ─────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_probe_upstream", description="PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast 5s HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when the upstream is unreachable (connection failure is DATA, not a tool error). For the full end-to-end test (SSL, HTTP2-3, cache, security headers, DDNS) use npg_test_proxy_host instead.")
+@mcp.tool(name="npg_probe_upstream", description="PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when unreachable (failure is DATA, not a tool error). A loopback forward_host (127.0.0.1, ::1, localhost) is dialled from inside nginx — the API container cannot answer for it. Full test: npg_test_proxy_host.")
 async def npg_probe_upstream(host_id: str | int) -> dict:
     """Lightweight upstream-only connectivity probe (5s timeout)."""
     try:
