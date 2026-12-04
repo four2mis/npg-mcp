@@ -147,6 +147,10 @@ TOOL_KWARGS_WHITELIST: dict[str, frozenset[str]] = {
         # address is refused with 400 unless this is true (a directly-exposed
         # server has no proxy to trust). Edits to an already-on jail skip the check.
         "confirm_no_proxy",
+        # v2.74.0: also count requests nginx could not read as HTTP and logged
+        # with no host (a TLS handshake on :80). Pointer bool, off by default;
+        # no effect while access_log_strip_query is on. (#411)
+        "count_binary_requests",
     }),
 }
 

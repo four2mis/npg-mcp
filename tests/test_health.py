@@ -157,7 +157,9 @@ class TestHealthIsNotAnMCPTool:
         # 321 → 324: NPG v2.71.0/2.71.1 sync — npg_get_error_pages,
         # npg_set_error_page, npg_reset_error_page (custom error pages).
         # 324 → 325: npg_get_proxy_hosts_diagnosis (fleet-wide diagnosis).
-        assert len(names) == 325
+        # 325 → 330: NPG v2.74.0 sync — the two per-host maintenance tools and
+        # the three shared maintenance-page tools.
+        assert len(names) == 330
 
 
 class TestAccessLogRequestId:

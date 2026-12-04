@@ -3474,6 +3474,37 @@ async def npg_reset_error_page(status_code: int) -> dict:
         return _error_result(e)
 
 
+@mcp.tool(name="npg_get_maintenance_page", description="GET the shared maintenance page: page {html, updated_at} = the operator's page, null while the built-in one is used; builtin = the built-in HTML (a starting point). Every host in maintenance without a page of its own serves this one, and nginx re-reads it per request. Write with npg_set_maintenance_page, revert with npg_reset_maintenance_page. expand=true lifts the result cap (2 x 256 KB).")
+async def npg_get_maintenance_page(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/settings/maintenance-page")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_set_maintenance_page", description="SET the shared maintenance page served by every host in maintenance that has no page of its own. REQUIRED: html (non-blank, <=256 KB, valid UTF-8, no NUL; scripts never run). Same rules as a custom error page; nginx reads it per request, so NO reload happens. Returns the page + builtin. Per-host pages: npg_update_proxy_host_maintenance. Revert with npg_reset_maintenance_page.")
+async def npg_set_maintenance_page(html: str) -> dict:
+    try:
+        _validate_required("html", html)
+        c = _get_client()
+        data = await _api(c.put, "/api/v1/settings/maintenance-page", {"html": html})
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_reset_maintenance_page", description="DELETE the shared maintenance page and go back to NPG's built-in one. No reload — nginx reads the page per request. Answers with a confirmation message, not the page list — re-read with npg_get_maintenance_page. Hosts that have a page of their own are unaffected; clear one with npg_update_proxy_host_maintenance(host_id, html=\"\").")
+async def npg_reset_maintenance_page() -> dict:
+    try:
+        c = _get_client()
+        data = await _api(c.delete, "/api/v1/settings/maintenance-page")
+        return _mutate_result(data, "Shared maintenance page reset to the built-in page")
+    except Exception as e:
+        return _error_result(e)
+
+
 # ── Access Lists ──────────────────────────────────────────────────────
 
 @mcp.tool(name="npg_list_access_lists", description="LIST access lists (authentication/restriction lists). Each row carries items[] (IP/hostname rules) and auth_users[] ({id, username} — the password hash is never returned). Paging (page/limit, per_page 1-100 default 20, metadata) and zero-arg behaviour: same as npg_list_redirect_hosts. expand=true lifts the result cap.")
@@ -3872,6 +3903,30 @@ async def npg_update_proxy_host_fail2ban(host_id: str | int, enabled: bool | Non
             },
         )
         data = await _api(c.put, f"/api/v1/proxy-hosts/{_id_path(host_id)}/fail2ban", body)
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+# ── Maintenance mode (per proxy host) ─────────────────────────────────
+
+@mcp.tool(name="npg_get_proxy_host_maintenance", description="GET a proxy host's maintenance mode: enabled, html (the host's own page; empty = the shared or built-in page) and updated_at (absent = never set). While enabled nginx answers every request with 503 + Retry-After 3600 and that page instead of the backend; ACME HTTP-01 and the global trusted IPs/domains still pass. Switch it with npg_update_proxy_host_maintenance. REQUIRED: host_id. expand=true lifts the result cap.")
+async def npg_get_proxy_host_maintenance(host_id: str | int, expand: bool = False) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        c = _get_client()
+        data = await _api(c.get, f"/api/v1/proxy-hosts/{_id_path(host_id)}/maintenance")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_update_proxy_host_maintenance", description="UPDATE a proxy host's maintenance mode (partial — only provided fields change). enabled=true serves 503 + the maintenance page instead of the backend, applied at once (config regen + reload); html = the host's own page (<=256 KB, scripts never run; \"\" = fall back to the shared page). A TCP/UDP stream host answers 400; 409 nginx_reload_rejected = saved but not applied. REQUIRED: host_id.")
+async def npg_update_proxy_host_maintenance(host_id: str | int, enabled: bool | None = None, html: str | None = None) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        c = _get_client()
+        body = _build_body(locals(), {"enabled": "enabled", "html": "html"})
+        data = await _api(c.put, f"/api/v1/proxy-hosts/{_id_path(host_id)}/maintenance", body)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
@@ -5702,7 +5757,7 @@ async def npg_confirm_global_rate_limit_dns(hostname: str, expected_addresses: l
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_global_fail2ban", description="GET the global fail2ban jail — bans IPs that hit direct-IP/unknown-hostname traffic (the 444/400 catch-all); applies to ALL hosts, unlike per-host fail2ban. Never 404 — returns shipped defaults if unset: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false. no_proxy_confirmed (read-only): an enabled jail with no trusted proxies runs and counts only when true, else inert. expand lifts cap.")
+@mcp.tool(name="npg_get_global_fail2ban", description="GET the global fail2ban jail — bans IPs hitting direct-IP/unknown-hostname traffic; applies to ALL hosts, unlike per-host fail2ban. Never 404 — shipped defaults when unset: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false, count_binary_requests=false (also count binary no-host lines, e.g. TLS on :80). no_proxy_confirmed gates an enabled jail with no trusted proxies. expand lifts cap.")
 async def npg_get_global_fail2ban(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -5711,7 +5766,7 @@ async def npg_get_global_fail2ban(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_global_fail2ban", description="UPDATE the global fail2ban jail (partial via kwargs). kwargs: enabled, max_retries, find_time (sec), ban_time (0=permanent), fail_codes, action: block|log|notify, ignore_private_ips, confirm_no_proxy (true = no trusted proxy; stored as no_proxy_confirmed, withdrawn by a save made while trusted proxies are set). Strict check: see npg_update_settings. WARNING: enabling 400s without trusted proxies unless confirm_no_proxy=true; bans hit EVERY host.")
+@mcp.tool(name="npg_update_global_fail2ban", description="UPDATE the global fail2ban jail (partial via kwargs). kwargs: enabled, max_retries, find_time (sec), ban_time (0=permanent), fail_codes, action: block|log|notify, ignore_private_ips, count_binary_requests (also count binary no-host lines, e.g. TLS on :80; no effect while access_log_strip_query is on), confirm_no_proxy. WARNING: enabling 400s without trusted proxies unless confirm_no_proxy=true; bans hit EVERY host. Strict check: see npg_update_settings.")
 async def npg_update_global_fail2ban(kwargs: dict | None = None, strict: bool = True) -> dict:
     try:
         _validate_kwargs("npg_update_global_fail2ban", kwargs, strict)
