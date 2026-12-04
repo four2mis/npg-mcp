@@ -82,12 +82,14 @@ async def run():
     check("update_global_fail2ban: strict=False bypass",
           recorded[0][2] == {"difficulty": 5}, recorded[0])
 
-    # whitelist contains exactly the 6 upstream pointer fields
+    # whitelist contains exactly the 8 upstream pointer fields
+    # (6 originals + ignore_private_ips; NPG 2.72.9 added confirm_no_proxy)
     from npg_mcp.upstream_models import TOOL_KWARGS_WHITELIST
     check("upstream_models frozenset exact",
           TOOL_KWARGS_WHITELIST.get("npg_update_global_fail2ban") ==
           frozenset({"enabled", "max_retries", "find_time",
-                     "ban_time", "fail_codes", "action"}),
+                     "ban_time", "fail_codes", "action",
+                     "ignore_private_ips", "confirm_no_proxy"}),
           TOOL_KWARGS_WHITELIST.get("npg_update_global_fail2ban"))
 
 
