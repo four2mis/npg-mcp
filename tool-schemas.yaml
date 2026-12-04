@@ -84,7 +84,7 @@ npg_get_proxy_host_full:
       default: false
 
 npg_get_proxy_host_diagnosis:
-  description: "GET a DERIVED diagnosis of a proxy host: runs npg_get_proxy_host_full's section GETs and returns ranked findings (critical/warning/info) for SILENT misconfigs — challenge without CAPTCHA keys, geo whitelist with no countries, uri_block/rate_limit/bot_filter/fail2ban on but empty, waf_use_global=true ignoring per-host WAF, TLS without a cert. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. expand=true lifts the cap. Read-only."
+  description: "GET a DERIVED diagnosis of a proxy host: runs npg_get_proxy_host_full's section GETs and returns ranked findings (critical/warning/info) for SILENT misconfigs — challenge without CAPTCHA keys, geo whitelist with no countries, uri_block/rate_limit/bot_filter/fail2ban on but empty, waf/fail2ban use_global ignoring host values, TLS without a cert. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. expand=true lifts the cap. Read-only."
   parameters:
     - name: host_id
       type: integer | string
@@ -502,7 +502,7 @@ npg_delete_proxy_host:
       required: true
 
 npg_test_proxy_host:
-  description: "RUN the full end-to-end test through a proxy host (POST /proxy-hosts/{id}/test): live GET with SSL, HTTP/2-3, cache and security-header findings plus DDNS. REQUIRED: host_id. Optional url: absolute http(s) URL sent as a QUERY param and requested verbatim instead of the default {http|https}://{first domain}/ (a bare path is rejected). For a fast upstream-only probe use npg_probe_upstream."
+  description: "RUN the full end-to-end test through a proxy host (POST /proxy-hosts/{id}/test): live GET with SSL, HTTP/2-3, cache and security-header findings plus DDNS. REQUIRED: host_id. Optional url: absolute http(s) URL sent as a QUERY param, requested verbatim (bare path rejected). via_nginx=true = the public address was unreachable, so nginx answered instead (public_url_error says why); never set with an explicit url. Upstream-only probe: npg_probe_upstream."
   parameters:
     - name: host_id
       type: integer | string
@@ -724,7 +724,7 @@ npg_bulk_renew_certificates:
       required: true
 
 npg_probe_upstream:
-  description: "PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast 5s HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when the upstream is unreachable (connection failure is DATA, not a tool error). For the full end-to-end test (SSL, HTTP2-3, cache, security headers, DDNS) use npg_test_proxy_host instead."
+  description: "PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when unreachable (failure is DATA, not a tool error). A loopback forward_host (127.0.0.1, ::1, localhost) is dialled from inside nginx — the API container cannot answer for it. Full test: npg_test_proxy_host."
   parameters:
     - name: host_id
       type: integer | string
@@ -951,7 +951,7 @@ npg_get_proxy_host_security_headers:
       default: false
 
 npg_update_proxy_host_security_headers:
-  description: "UPDATE security headers for a proxy host (partial: omitted fields keep their stored value). REQUIRED: host_id. Optional: enabled, hsts_*, x_frame_options (DENY/SAMEORIGIN), x_content_type_options, x_xss_protection, referrer_policy, content_security_policy, permissions_policy, disable_global (omit=inherit, false=inherit, true=disable). Merges the stored row first because the API clears CSP/permissions_policy when they are omitted."
+  description: "UPDATE security headers (partial: omitted fields keep their value). REQUIRED: host_id. Optional: enabled, hsts_*, x_frame_options (DENY/SAMEORIGIN), x_content_type_options, x_xss_protection, referrer_policy, content_security_policy, permissions_policy, disable_global (omit/false=inherit, true=disable). Merges the stored row (API clears CSP/permissions_policy if omitted). Applies at once, no sync; 409 nginx_reload_rejected = saved, nginx refused the config."
   parameters:
     - name: host_id
       type: integer | string
@@ -994,7 +994,7 @@ npg_update_proxy_host_security_headers:
       required: false
 
 npg_apply_security_header_preset:
-  description: "APPLY a security header preset to a proxy host. preset: moderate, relaxed, or strict. REQUIRED: host_id."
+  description: "APPLY a security header preset to a proxy host; every preset sets enabled=true. preset: moderate, relaxed, or strict. REQUIRED: host_id. Applies at once (an enabled host is regenerated+reloaded before the response — no npg_sync_proxy_hosts). 409 nginx_reload_rejected: change saved but nginx refused the config, details=its message."
   parameters:
     - name: host_id
       type: integer | string
@@ -1628,7 +1628,7 @@ npg_delete_proxy_host_geo:
       required: false
 
 npg_get_proxy_host_fail2ban:
-  description: "GET fail2ban configuration for a proxy host. REQUIRED: host_id. expand=true lifts the result cap."
+  description: "GET fail2ban config for a proxy host: enabled, max_retries, find_time, ban_time, fail_codes, action, use_global (true=jail follows the global max_retries/find_time/ban_time). A host with no stored row returns synthesized defaults (fail_codes \"403\", action block, use_global true, id \"\") — not persisted. REQUIRED: host_id. expand=true lifts the result cap."
   parameters:
     - name: host_id
       type: integer | string
@@ -1639,7 +1639,7 @@ npg_get_proxy_host_fail2ban:
       default: false
 
 npg_update_proxy_host_fail2ban:
-  description: "UPDATE fail2ban config (partial update — only provided fields change). Body: enabled, max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (comma-separated HTTP codes, e.g. \"401,403\"), action (block=log-and-ban, log=record only, notify=alert only; invalid values/codes rejected 400). REQUIRED: host_id."
+  description: "UPDATE fail2ban config (partial — only provided fields change). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail, whether or not it is on; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id."
   parameters:
     - name: host_id
       type: integer | string
@@ -1661,6 +1661,9 @@ npg_update_proxy_host_fail2ban:
       required: false
     - name: action
       type: string
+      required: false
+    - name: use_global
+      type: boolean
       required: false
 
 npg_get_proxy_host_challenge:
@@ -3347,7 +3350,7 @@ npg_confirm_global_rate_limit_dns:
       required: true
 
 npg_get_global_fail2ban:
-  description: "GET the global fail2ban jail — bans IPs that hit direct-IP/unknown-hostname traffic (the 444/400 catch-all); applies to ALL hosts, unlike per-host fail2ban. Never 404 — returns shipped defaults if unset. Defaults: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false. Read-only trusted_proxies_configured=false => turning the jail on needs confirm_no_proxy. expand lifts cap."
+  description: "GET the global fail2ban jail — bans IPs that hit direct-IP/unknown-hostname traffic (the 444/400 catch-all); applies to ALL hosts, unlike per-host fail2ban. Never 404 — returns shipped defaults if unset: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false. no_proxy_confirmed (read-only): an enabled jail with no trusted proxies runs and counts only when true, else inert. expand lifts cap."
   parameters:
     - name: expand
       type: boolean
@@ -3355,7 +3358,7 @@ npg_get_global_fail2ban:
       default: false
 
 npg_update_global_fail2ban:
-  description: "UPDATE the global fail2ban jail (partial via kwargs; omitted fields unchanged). kwargs: enabled, max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (HTTP codes), action: block|log|notify, ignore_private_ips (skip RFC1918/loopback), confirm_no_proxy (v2.72.9+: true = no trusted proxy, direct-exposed). Strict check: see npg_update_settings. WARNING: enabling 400s with no Trusted Proxies unless confirm_no_proxy=true; bans hit EVERY host."
+  description: "UPDATE the global fail2ban jail (partial via kwargs). kwargs: enabled, max_retries, find_time (sec), ban_time (0=permanent), fail_codes, action: block|log|notify, ignore_private_ips, confirm_no_proxy (true = no trusted proxy; stored as no_proxy_confirmed, withdrawn by a save made while trusted proxies are set). Strict check: see npg_update_settings. WARNING: enabling 400s without trusted proxies unless confirm_no_proxy=true; bans hit EVERY host."
   parameters:
     - name: kwargs
       type: object
@@ -4288,7 +4291,7 @@ npg_delete_proxy_host_bot_filter:
       required: true
 
 npg_delete_proxy_host_security_headers:
-  description: "Delete the security headers config for a proxy host — host falls back to global default. REQUIRED: host_id."
+  description: "Delete the security headers config for a proxy host — host falls back to the global default. REQUIRED: host_id. Applies at once (an enabled host is regenerated+reloaded). 409 nginx_reload_rejected: change saved but nginx refused the regenerated config, details=its message."
   parameters:
     - name: host_id
       type: integer | string
