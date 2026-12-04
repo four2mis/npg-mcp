@@ -114,6 +114,8 @@ def _fail2ban(**overrides) -> dict:
         "ban_time": 3600,
         "fail_codes": "401,403",
         "action": "block",
+        # NPG 2.73.1+: a host with no stored row reports use_global=true.
+        "use_global": True,
     }
     payload.update(overrides)
     return payload
@@ -456,6 +458,46 @@ class TestEnabledButEmpty:
             _sections(fail2ban=_fail2ban(enabled=True, fail_codes="401,403"))
         )
         assert findings == []
+
+    def test_fail2ban_use_global_hiding_stored_values_is_a_warning(self):
+        findings = main_mod._diagnose_proxy_host_sections(
+            _sections(
+                fail2ban=_fail2ban(
+                    enabled=True, use_global=True, max_retries=3, ban_time=600
+                )
+            )
+        )
+        finding = _by_check(findings, "fail2ban_use_global_ignores_values")
+        assert finding["severity"] == "warning"
+        assert "max_retries=3" in finding["detail"]
+        assert "ban_time=600" in finding["detail"]
+        # find_time is still at the global default, so it is not listed.
+        assert "find_time=" not in finding["detail"]
+
+    def test_fail2ban_use_global_with_default_values_is_clean(self):
+        # The normal no-row shape (use_global=true + shipped defaults) is not a fault.
+        findings = main_mod._diagnose_proxy_host_sections(
+            _sections(fail2ban=_fail2ban(enabled=True, use_global=True))
+        )
+        assert findings == []
+
+    def test_fail2ban_use_global_false_never_warns(self):
+        findings = main_mod._diagnose_proxy_host_sections(
+            _sections(
+                fail2ban=_fail2ban(
+                    enabled=True, use_global=False, max_retries=3, find_time=120,
+                    ban_time=600,
+                )
+            )
+        )
+        assert "fail2ban_use_global_ignores_values" not in _checks(findings)
+
+    def test_fail2ban_without_use_global_field_never_warns(self):
+        # NPG < 2.73.1 payloads have no use_global — absent input never escalates.
+        payload = _fail2ban(enabled=True, max_retries=3)
+        payload.pop("use_global")
+        findings = main_mod._diagnose_proxy_host_sections(_sections(fail2ban=payload))
+        assert "fail2ban_use_global_ignores_values" not in _checks(findings)
 
 
 # ── WAF effective-config drift + failed sections ───────────────────────────

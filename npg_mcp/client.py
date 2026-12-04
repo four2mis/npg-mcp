@@ -258,6 +258,20 @@ class NPGClient:
                     detail = str(body.get("message") or body.get("error") or "")
                     if not detail and isinstance(body.get("errors"), dict):
                         detail = str(body["errors"])[:200]
+                    # Newer NPG error bodies also carry a machine-readable
+                    # ``code`` and a human ``details`` string — e.g. a 409
+                    # answers {"error": ..., "code": "nginx_reload_rejected",
+                    # "details": <nginx's own message>}. Without them the
+                    # caller sees a bare "HTTP 409" and cannot tell the
+                    # failure class apart, so append both (bounded).
+                    extra: list[str] = []
+                    if body.get("code"):
+                        extra.append(f"code={body['code']}")
+                    if body.get("details"):
+                        extra.append(str(body["details"]))
+                    if extra:
+                        joined = "; ".join(extra)[:200]
+                        detail = f"{detail}: {joined}" if detail else joined
                 elif isinstance(body, str):
                     detail = body[:200]
             except Exception:

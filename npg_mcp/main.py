@@ -1039,6 +1039,15 @@ _BOT_FILTER_MODES = (
     "challenge_suspicious",
 )
 
+# Global fail2ban jail defaults (NPG 2.72.x). A per-host row with
+# ``use_global=True`` runs with THESE max_retries/find_time/ban_time values and
+# silently ignores its own stored ones — the basis of the diagnosis warning.
+_FAIL2BAN_GLOBAL_DEFAULTS = {
+    "max_retries": 5,
+    "find_time": 600,
+    "ban_time": 3600,
+}
+
 
 def _finding(severity: str, check: str, section: str, detail: str) -> dict:
     """Build one diagnosis finding (uniform shape for every check)."""
@@ -1267,6 +1276,24 @@ def _diagnose_proxy_host_sections(
                         "code can ever trigger a ban (no-op)",
                     )
                 )
+        if fail2ban.get("use_global") is True:
+            tuned = [
+                f"{key}={fail2ban[key]}"
+                for key, default in _FAIL2BAN_GLOBAL_DEFAULTS.items()
+                if fail2ban.get(key) is not None and fail2ban[key] != default
+            ]
+            if tuned:
+                findings.append(
+                    _finding(
+                        "warning",
+                        "fail2ban_use_global_ignores_values",
+                        "fail2ban",
+                        "use_global=true so the jail runs with the global "
+                        "max_retries/find_time/ban_time — the stored per-host "
+                        f"values are ignored ({', '.join(tuned)}); set "
+                        "use_global=false to use them",
+                    )
+                )
 
     waf = sec("waf")
     if (
@@ -1344,7 +1371,7 @@ async def npg_get_proxy_host_full(host_id: str | int, sections: list[str] | None
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_proxy_host_diagnosis", description="GET a DERIVED diagnosis of a proxy host: runs npg_get_proxy_host_full's section GETs and returns ranked findings (critical/warning/info) for SILENT misconfigs — challenge without CAPTCHA keys, geo whitelist with no countries, uri_block/rate_limit/bot_filter/fail2ban on but empty, waf_use_global=true ignoring per-host WAF, TLS without a cert. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. expand=true lifts the cap. Read-only.")
+@mcp.tool(name="npg_get_proxy_host_diagnosis", description="GET a DERIVED diagnosis of a proxy host: runs npg_get_proxy_host_full's section GETs and returns ranked findings (critical/warning/info) for SILENT misconfigs — challenge without CAPTCHA keys, geo whitelist with no countries, uri_block/rate_limit/bot_filter/fail2ban on but empty, waf/fail2ban use_global ignoring host values, TLS without a cert. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. expand=true lifts the cap. Read-only.")
 async def npg_get_proxy_host_diagnosis(host_id: str | int, sections: list[str] | None = None, expand: bool = False) -> dict:
     """Report misconfigurations derived from the per-host config sections.
 
@@ -3131,7 +3158,7 @@ _SECURITY_HEADERS_BODY_FIELDS: tuple[str, ...] = (
     "disable_global",
 )
 
-@mcp.tool(name="npg_update_proxy_host_security_headers", description="UPDATE security headers for a proxy host (partial: omitted fields keep their stored value). REQUIRED: host_id. Optional: enabled, hsts_*, x_frame_options (DENY/SAMEORIGIN), x_content_type_options, x_xss_protection, referrer_policy, content_security_policy, permissions_policy, disable_global (omit=inherit, false=inherit, true=disable). Merges the stored row first because the API clears CSP/permissions_policy when they are omitted.")
+@mcp.tool(name="npg_update_proxy_host_security_headers", description="UPDATE security headers (partial: omitted fields keep their value). REQUIRED: host_id. Optional: enabled, hsts_*, x_frame_options (DENY/SAMEORIGIN), x_content_type_options, x_xss_protection, referrer_policy, content_security_policy, permissions_policy, disable_global (omit/false=inherit, true=disable). Merges the stored row (API clears CSP/permissions_policy if omitted). Applies at once, no sync; 409 nginx_reload_rejected = saved, nginx refused the config.")
 async def npg_update_proxy_host_security_headers(host_id: str | int, enabled: bool | None = None, hsts_enabled: bool | None = None, hsts_max_age: int | None = None, hsts_include_subdomains: bool | None = None, hsts_preload: bool | None = None, x_frame_options: str | None = None, x_content_type_options: bool | None = None, x_xss_protection: bool | None = None, referrer_policy: str | None = None, content_security_policy: str | None = None, disable_global: bool | None = None, permissions_policy: str | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -3165,7 +3192,7 @@ async def npg_update_proxy_host_security_headers(host_id: str | int, enabled: bo
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_apply_security_header_preset", description="APPLY a security header preset to a proxy host. preset: moderate, relaxed, or strict. REQUIRED: host_id.")
+@mcp.tool(name="npg_apply_security_header_preset", description="APPLY a security header preset to a proxy host; every preset sets enabled=true. preset: moderate, relaxed, or strict. REQUIRED: host_id. Applies at once (an enabled host is regenerated+reloaded before the response — no npg_sync_proxy_hosts). 409 nginx_reload_rejected: change saved but nginx refused the config, details=its message.")
 async def npg_apply_security_header_preset(host_id: str | int, preset: Literal["moderate", "relaxed", "strict"]) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -3817,7 +3844,7 @@ async def npg_delete_proxy_host_geo(host_id: str | int, skip_reload: bool | None
 
 # ── Fail2ban (per proxy host) ─────────────────────────────────────────
 
-@mcp.tool(name="npg_get_proxy_host_fail2ban", description="GET fail2ban configuration for a proxy host. REQUIRED: host_id. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_proxy_host_fail2ban", description="GET fail2ban config for a proxy host: enabled, max_retries, find_time, ban_time, fail_codes, action, use_global (true=jail follows the global max_retries/find_time/ban_time). A host with no stored row returns synthesized defaults (fail_codes \"403\", action block, use_global true, id \"\") — not persisted. REQUIRED: host_id. expand=true lifts the result cap.")
 async def npg_get_proxy_host_fail2ban(host_id: str | int, expand: bool = False) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -3827,8 +3854,8 @@ async def npg_get_proxy_host_fail2ban(host_id: str | int, expand: bool = False) 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_proxy_host_fail2ban", description="UPDATE fail2ban config (partial update — only provided fields change). Body: enabled, max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (comma-separated HTTP codes, e.g. \"401,403\"), action (block=log-and-ban, log=record only, notify=alert only; invalid values/codes rejected 400). REQUIRED: host_id.")
-async def npg_update_proxy_host_fail2ban(host_id: str | int, enabled: bool | None = None, max_retries: int | None = None, find_time: int | None = None, ban_time: int | None = None, fail_codes: str | None = None, action: Literal["block", "log", "notify"] | None = None) -> dict:
+@mcp.tool(name="npg_update_proxy_host_fail2ban", description="UPDATE fail2ban config (partial — only provided fields change). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail, whether or not it is on; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id.")
+async def npg_update_proxy_host_fail2ban(host_id: str | int, enabled: bool | None = None, max_retries: int | None = None, find_time: int | None = None, ban_time: int | None = None, fail_codes: str | None = None, action: Literal["block", "log", "notify"] | None = None, use_global: bool | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
         c = _get_client()
@@ -3841,6 +3868,7 @@ async def npg_update_proxy_host_fail2ban(host_id: str | int, enabled: bool | Non
                 "ban_time": "ban_time",
                 "fail_codes": "fail_codes",
                 "action": "action",
+                "use_global": "use_global",
             },
         )
         data = await _api(c.put, f"/api/v1/proxy-hosts/{_id_path(host_id)}/fail2ban", body)
@@ -5674,7 +5702,7 @@ async def npg_confirm_global_rate_limit_dns(hostname: str, expected_addresses: l
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_global_fail2ban", description="GET the global fail2ban jail — bans IPs that hit direct-IP/unknown-hostname traffic (the 444/400 catch-all); applies to ALL hosts, unlike per-host fail2ban. Never 404 — returns shipped defaults if unset. Defaults: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false. Read-only trusted_proxies_configured=false => turning the jail on needs confirm_no_proxy. expand lifts cap.")
+@mcp.tool(name="npg_get_global_fail2ban", description="GET the global fail2ban jail — bans IPs that hit direct-IP/unknown-hostname traffic (the 444/400 catch-all); applies to ALL hosts, unlike per-host fail2ban. Never 404 — returns shipped defaults if unset: max_retries=5, find_time=600, ban_time=3600 (0=permanent), fail_codes=\"400,444\", action=log, ignore_private_ips=false. no_proxy_confirmed (read-only): an enabled jail with no trusted proxies runs and counts only when true, else inert. expand lifts cap.")
 async def npg_get_global_fail2ban(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -5683,7 +5711,7 @@ async def npg_get_global_fail2ban(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_global_fail2ban", description="UPDATE the global fail2ban jail (partial via kwargs; omitted fields unchanged). kwargs: enabled, max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (HTTP codes), action: block|log|notify, ignore_private_ips (skip RFC1918/loopback), confirm_no_proxy (v2.72.9+: true = no trusted proxy, direct-exposed). Strict check: see npg_update_settings. WARNING: enabling 400s with no Trusted Proxies unless confirm_no_proxy=true; bans hit EVERY host.")
+@mcp.tool(name="npg_update_global_fail2ban", description="UPDATE the global fail2ban jail (partial via kwargs). kwargs: enabled, max_retries, find_time (sec), ban_time (0=permanent), fail_codes, action: block|log|notify, ignore_private_ips, confirm_no_proxy (true = no trusted proxy; stored as no_proxy_confirmed, withdrawn by a save made while trusted proxies are set). Strict check: see npg_update_settings. WARNING: enabling 400s without trusted proxies unless confirm_no_proxy=true; bans hit EVERY host.")
 async def npg_update_global_fail2ban(kwargs: dict | None = None, strict: bool = True) -> dict:
     try:
         _validate_kwargs("npg_update_global_fail2ban", kwargs, strict)
@@ -6725,7 +6753,7 @@ async def npg_delete_proxy_host_bot_filter(host_id: str | int) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_delete_proxy_host_security_headers", description="Delete the security headers config for a proxy host — host falls back to global default. REQUIRED: host_id.")
+@mcp.tool(name="npg_delete_proxy_host_security_headers", description="Delete the security headers config for a proxy host — host falls back to the global default. REQUIRED: host_id. Applies at once (an enabled host is regenerated+reloaded). 409 nginx_reload_rejected: change saved but nginx refused the regenerated config, details=its message.")
 async def npg_delete_proxy_host_security_headers(host_id: str | int) -> dict:
     try:
         _validate_id("host_id", host_id)
