@@ -523,7 +523,7 @@ npg_sync_proxy_hosts:
   parameters: []
 
 npg_clone_proxy_host:
-  description: "Clone a proxy host with new domain names. Returns the new proxy host. REQUIRED: host_id, domain_names."
+  description: "Clone a proxy host with new domain names. REQUIRED: host_id, domain_names. The source's cert is NEVER copied: omit certificate_id+cert_provider and the clone is SSL-disabled. certificate_id=<cert uuid> reuses that cert -> SSL on + ssl_force_https copied from source. cert_provider=letsencrypt|selfsigned mints a NEW cert for the clone's domains (dns_provider_id = DNS-01 provider); issuance failure does not fail the clone; ignored for stream hosts."
   parameters:
     - name: host_id
       type: integer | string
@@ -531,6 +531,15 @@ npg_clone_proxy_host:
     - name: domain_names
       type: array<string>
       required: true
+    - name: certificate_id
+      type: string
+      required: false
+    - name: cert_provider
+      type: string
+      required: false
+    - name: dns_provider_id
+      type: string
+      required: false
 
 npg_bulk_apply_certificate:
   description: "Apply one certificate to multiple proxy hosts. REQUIRED: cert_id, host_ids (UUID list, max 50). Per-host results: success:true/result or success:false/error+hint - one failure does not abort the batch. ssl_cert_id maps to API certificate_id. Over the 50-host cap raises ValueError; empty rejected."

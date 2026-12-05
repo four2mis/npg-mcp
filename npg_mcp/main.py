@@ -1936,13 +1936,35 @@ async def npg_sync_proxy_hosts() -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host with new domain names. Returns the new proxy host. REQUIRED: host_id, domain_names.")
-async def npg_clone_proxy_host(host_id: str | int, domain_names: list[str]) -> dict:
+@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host with new domain names. REQUIRED: host_id, domain_names. The source's cert is NEVER copied: omit certificate_id+cert_provider and the clone is SSL-disabled. certificate_id=<cert uuid> reuses that cert -> SSL on + ssl_force_https copied from source. cert_provider=letsencrypt|selfsigned mints a NEW cert for the clone's domains (dns_provider_id = DNS-01 provider); issuance failure does not fail the clone; ignored for stream hosts.")
+async def npg_clone_proxy_host(
+    host_id: str | int,
+    domain_names: list[str],
+    certificate_id: str | None = None,
+    cert_provider: str | None = None,
+    dns_provider_id: str | None = None,
+) -> dict:
     try:
         _validate_id("host_id", host_id)
         _validate_required("domain_names", domain_names)
+        # Client-side enum gate: upstream treats any non-"selfsigned" non-empty
+        # value as letsencrypt, so a typo would silently mint an ACME cert.
+        if cert_provider is not None and cert_provider not in ("letsencrypt", "selfsigned"):
+            raise ValueError("cert_provider must be one of: letsencrypt, selfsigned")
+        # Additive-only body: a bare call must stay byte-identical to the
+        # pre-feature payload ({"domain_names": [...]} and nothing else), so
+        # omitted certificate params are never sent as null/"".
+        body: dict = {"domain_names": domain_names}
+        if certificate_id is not None:
+            _validate_id("certificate_id", certificate_id)
+            body["certificate_id"] = _id_str(certificate_id)
+        if cert_provider is not None:
+            body["cert_provider"] = cert_provider
+        if dns_provider_id is not None:
+            _validate_id("dns_provider_id", dns_provider_id)
+            body["dns_provider_id"] = _id_str(dns_provider_id)
         c = _get_client()
-        data = await _api(c.post, f"/api/v1/proxy-hosts/{_id_path(host_id)}/clone", {"domain_names": domain_names})
+        data = await _api(c.post, f"/api/v1/proxy-hosts/{_id_path(host_id)}/clone", body)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
