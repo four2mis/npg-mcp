@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.21.0] - 2026-12-05
+
+### What changed
+- **Synced the wrapper to the upstream NPG v2.74.0 API surface** (previously tracking v2.73.1) and refreshed the vendored `swagger.yaml` to that release. The diff is additive: two new maintenance-mode resources (a shared page plus a per-host switch) and one new field on the global fail2ban jail. Nothing was removed, renamed or retyped, and no route changed method.
+- **The five new maintenance endpoints are wired as first-class tools** with their own permission-map entries and result caps, rather than as a raw pass-through: `GET/PUT/DELETE /api/v1/settings/maintenance-page` (`settings:read`/`settings:write`) and `GET/PUT /api/v1/proxy-hosts/{id}/maintenance` (`proxy:read`/`proxy:write`). The shared-page delete lands `_mutate_result` because a 204 with an empty body would otherwise be reported as a failure.
+- **`npg_update_proxy_host_maintenance` sends only the fields you supply.** Both the switch and the per-host page are optional, so `_build_body` is used to omit absent keys — enabling maintenance without touching an existing custom page (or the reverse) is a real partial update, not a full replace that wipes the other field.
+- **`count_binary_requests` added to the global fail2ban jail** (`npg_update_global_fail2ban` kwargs whitelist in `upstream_models.py`, plus the `npg_get_global_fail2ban` default readout). Upstream 2.74.0 lets the jail also count requests nginx could not parse as HTTP and logged with no host — a TLS handshake on `:80` — which the old field set could not express, so a caller tuning the jail against a port-scanning source saw no effect. It is a pointer bool, off by default, and documented as having no effect while `access_log_strip_query` is on. Both tool descriptions were updated in the same commit as the signature change.
+- **`npg_update_proxy_host_security_headers` and `npg_update_proxy_host_upstream` now declare `proxy:read` alongside `proxy:write`** in the permission map. Both are read-modify-write tools (they GET the current config, merge the supplied fields, then PUT), so a scope-filtered deployment surfaced them to a write-only token that then failed on the internal GET. The map now matches what the tools actually do.
+- **Tool surface is 330** (read 152 / standard 281 / full 330), up from 325: five tools added, two descriptions changed for the fail2ban field, and no tier membership moved for any existing tool. `.env.example`, both READMEs, `tool-schemas.yaml` and the count/tier assertions in `tests/` were regenerated in the same commits.
+- Verified at commit `d24b438` against a **HEAD-pinned local image** (`local/npg-mcp:d24b438@sha256:7eec52081cab3be92348b5b4b34cff30c88bc1a2fb7a8f37df584e6ff538e861`, all five package modules sha256-identical to the running test container) fronting the **test** NPG stack at API 2.74.0 — never prod: 24/24 live MCP checks, 0 failures. The new tools were exercised for real (per-host enable/html/persistence/partial-update, shared page set/get/reset, and the local validation error path), the `count_binary_requests` round trip was run on the global jail and reverted, and every test resource was removed afterwards.
+- Release gates re-run on this release: `ruff` clean, `mypy` clean, `pytest` **819 passed**, `regenerate_all_docs.py --check` exit 0 (all prose rules and `DESC_LEN` pass), `.env.example` tier counts match `tier_allowed()` (read 152 / standard 281 / full 330), no duplicate tool names, `npg_` prefix intact on 330/330.
+
+### What's new
+- `npg_get_maintenance_page`, `npg_set_maintenance_page`, `npg_reset_maintenance_page` — read, write and revert the **shared** maintenance page served by every host in maintenance that has no page of its own. nginx re-reads it per request, so setting or resetting it needs no reload; `npg_reset_maintenance_page` returns to NPG's built-in page.
+- `npg_get_proxy_host_maintenance`, `npg_update_proxy_host_maintenance` — turn a single host's maintenance mode on or off and give it its own page. While enabled nginx answers every request with `503` + `Retry-After: 3600` and that page instead of the backend, while ACME HTTP-01 and the global trusted IPs/domains still pass. The update is applied immediately (config regen + reload); a TCP/UDP stream host answers `400`, and `409 nginx_reload_rejected` means the change was saved but nginx refused the regenerated config.
+- `count_binary_requests` kwarg on `npg_update_global_fail2ban`, and the field is reported by `npg_get_global_fail2ban` — make the global jail count binary no-host lines (e.g. TLS on `:80`), a class of traffic it previously ignored.
+- Vendored `swagger.yaml` refreshed to the upstream NPG v2.74.0 spec.
+
+### Breaking changes
+- **Under `NPG_TOOL_SCOPE_FILTER`, `npg_update_proxy_host_security_headers` and `npg_update_proxy_host_upstream` now require `proxy:read` in addition to `proxy:write`.** Both read current config before writing, so a token holding only `proxy:write` no longer sees them in the surfaced manifest. Tokens with `*` or `proxy:*` are unaffected, and the filter is off by default.
+- No tool was renamed or removed and no parameter was removed or retyped; `count_binary_requests` is a new optional kwarg that defaults to off. No auth or configuration requirement changed outside the scope-filter case above.
+
 ## [1.20.0] - 2026-12-04
 
 ### What changed
