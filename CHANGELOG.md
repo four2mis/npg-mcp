@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.22.0] - 2026-12-06
+
+### What changed
+- **`npg_clone_proxy_host` can now attach a certificate to the clone.** The tool previously sent exactly `{"domain_names": [...]}`, and upstream's clone request copies every setting except certificates — so cloning an HTTPS host silently produced an HTTP-only clone with no way to fix it from MCP. The upstream `CloneProxyHostRequest` already carried `certificate_id`, `cert_provider` and `dns_provider_id`; the wrapper was simply not exposing them. All three are now optional tool parameters.
+- **The POST body is built additively, so a bare clone is byte-identical to the pre-release payload.** Omitted certificate params are never sent as `null` or `""` — the request stays `{"domain_names": [...]}` and nothing else, which keeps the default (SSL-disabled, by upstream design) exactly as it behaved in 1.21.0 for every existing caller.
+- **`cert_provider` is gated client-side against upstream's silent misclassification.** Upstream treats *any* non-empty value other than `"selfsigned"` as Let's Encrypt, so a typo like `"letsencrypt-acme"` would quietly have minted an ACME certificate. The tool rejects anything outside `letsencrypt | selfsigned` locally with `success=false` and creates no host.
+- **`certificate_id` and `dns_provider_id` go through the shared id validators** (`_validate_id` / `_id_str`) like every other id in the surface, so a malformed uuid fails as a local validation error instead of an opaque upstream 500.
+- **The description was rewritten in the same commit as the signature change** (449 chars, under the 460 `DESC_LEN` cap), stating the three distinct outcomes: omit both cert params → SSL-disabled clone; `certificate_id` → SSL on plus `ssl_force_https` copied from the source; `cert_provider` → a *new* certificate minted for the clone's own domains.
+- **`tests/test_clone_proxy_host_params.py` (new)** pins the contract: the exact body for a bare call, one-param-at-a-time bodies, all three together, and the enum rejection — so a future refactor cannot silently start sending nulls or flip the enum gate off.
+- **Tool surface is unchanged at 330** (read 152 / standard 281 / full 330): one tool gained three optional parameters, and no tool was added, removed, renamed, retyped or moved between tiers. `tool-schemas.yaml` was regenerated for the new signature.
+- Verified at commit `826bf28` against a **HEAD-pinned local image** (`local/npg-mcp:826bf28@sha256:de564a738b26db8183c663d1cac839354c76a39c95e74ac60dca992332b2d4ae`, whose in-container `main.py` sha256 equals the checkout blob `b01f8101…`) fronting the **test** NPG stack — never prod: 21/21 checks, 0 failures. Live MCP behaviour: bare clone → `ssl_enabled=false` with no certificate attached; `certificate_id` → `ssl_enabled=true`, `ssl_force_https=true` copied from the source and the id preserved; `cert_provider=selfsigned` → a **new** certificate minted (`872588d5`, `issued`, linked to the clone) and distinct from the reused one; `cert_provider=bogus` → local validation error with no host created. 12 unrelated tools were exercised with no regression, and the disposable stack was left pristine (0 hosts, 0 certificates).
+- Release gates re-run on this release: `ruff` clean, `mypy` clean (8 source files), `pytest` **826 passed**, AST parse OK with **330** decorated tools and 0 duplicate names, `regenerate_all_docs.py --check` exit 0 (all prose rules and `DESC_LEN` pass, longest 460 chars), `.env.example` tier counts match `tier_allowed()` (read 152 / standard 281 / full 330).
+
+### What's new
+- `certificate_id` on `npg_clone_proxy_host` — reuse an existing certificate for the clone; the clone gets `ssl_enabled=true` and inherits `ssl_force_https` from the source host.
+- `cert_provider` on `npg_clone_proxy_host` (`letsencrypt` | `selfsigned`) — mint a **new** certificate for the clone's domains, inheriting the source LE certificate's key type; validated client-side because upstream would treat any other non-empty value as Let's Encrypt.
+- `dns_provider_id` on `npg_clone_proxy_host` — use DNS-01 through that provider when `cert_provider` mints a new certificate.
+- Both new certificate paths are ignored on TCP/UDP stream hosts, and a certificate-issuance failure is logged upstream without failing the clone itself (the host is created, certificate-less).
+
+### Breaking changes
+- (none) — all three parameters are optional and default to `None`, and an omitted parameter is not sent at all, so a bare `npg_clone_proxy_host(host_id, domain_names)` call produces the exact same POST body and result as 1.21.0. No tool was renamed or removed, no parameter changed name, type or default, and no auth or configuration requirement changed. Note the unchanged upstream rule this release makes usable: cloning an HTTPS host still yields an SSL-disabled clone unless you pass `certificate_id` or `cert_provider`.
+
 ## [1.21.0] - 2026-12-05
 
 ### What changed
