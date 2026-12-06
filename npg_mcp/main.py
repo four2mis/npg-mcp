@@ -1936,7 +1936,7 @@ async def npg_sync_proxy_hosts() -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host with new domain names. REQUIRED: host_id, domain_names. The source's cert is NEVER copied: omit certificate_id+cert_provider and the clone is SSL-disabled. certificate_id=<cert uuid> reuses that cert -> SSL on + ssl_force_https copied from source. cert_provider=letsencrypt|selfsigned mints a NEW cert for the clone's domains (dns_provider_id = DNS-01 provider); issuance failure does not fail the clone; ignored for stream hosts.")
+@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider the clone is SSL-disabled and an Authelia/Authentik source fails HTTP 409. certificate_id reuses a cert (ssl_force_https copied); cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); issuance failure non-fatal; ignored on streams.")
 async def npg_clone_proxy_host(
     host_id: str | int,
     domain_names: list[str],
@@ -3463,7 +3463,7 @@ def _validate_error_page_status(status_code) -> None:
         raise ValueError(f"status_code must be one of 403, 502, 503, 504 (got: {status_code!r})")
 
 
-@mcp.tool(name="npg_get_error_pages", description="GET the replaceable error pages: statuses[] = which statuses may be replaced (403 = the block page, 502/503/504 = backend errors) and pages[] = the custom pages present, each {status_code, html, updated_at} — a status with no page serves NPG's built-in one. Write with npg_set_error_page, revert with npg_reset_error_page. expand=true lifts the result cap (up to 4 x 256 KB of HTML).")
+@mcp.tool(name="npg_get_error_pages", description="GET the replaceable error pages: statuses[] = which statuses may be replaced (403 = the block page, 502/503/504 = backend errors) and pages[] = the custom pages present, each {status_code, html, updated_at} — a status with no page serves NPG's built-in one. The 503 page doubles as a maintenance fallback. Write with npg_set_error_page, revert with npg_reset_error_page. expand=true lifts the result cap (up to 4 x 256 KB of HTML).")
 async def npg_get_error_pages(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -3473,7 +3473,7 @@ async def npg_get_error_pages(expand: bool = False) -> dict:
         return _error_result(e)
 
 
-@mcp.tool(name="npg_set_error_page", description="SET one custom error page, replacing NPG's built-in page for that status. REQUIRED: status_code (403, 502, 503 or 504 — anything else is rejected) and html (non-blank, <=256 KB, valid UTF-8, no NUL). Applies to every proxy host AND the default server: regenerates configs and RELOADS nginx on each, then returns the full page list. Pages are served sandboxed (scripts never run). Revert with npg_reset_error_page.")
+@mcp.tool(name="npg_set_error_page", description="SET one custom error page, replacing NPG's built-in page for that status. REQUIRED: status_code (403, 502, 503 or 504 - anything else is rejected) and html (non-blank, <=256 KB, valid UTF-8, no NUL). Applies to every proxy host AND the default server: regenerates configs and RELOADS nginx on each, then returns the full page list. The 503 page is also the maintenance fallback. Revert with npg_reset_error_page.")
 async def npg_set_error_page(status_code: int, html: str) -> dict:
     try:
         _validate_error_page_status(status_code)
@@ -3496,7 +3496,7 @@ async def npg_reset_error_page(status_code: int) -> dict:
         return _error_result(e)
 
 
-@mcp.tool(name="npg_get_maintenance_page", description="GET the shared maintenance page: page {html, updated_at} = the operator's page, null while the built-in one is used; builtin = the built-in HTML (a starting point). Every host in maintenance without a page of its own serves this one, and nginx re-reads it per request. Write with npg_set_maintenance_page, revert with npg_reset_maintenance_page. expand=true lifts the result cap (2 x 256 KB).")
+@mcp.tool(name="npg_get_maintenance_page", description="GET the shared maintenance page: page {html, updated_at} = the operator's page, null while the built-in one is used; builtin = the built-in HTML (a starting point). A host in maintenance serves its own page, else this one, else the custom 503 error page (npg_set_error_page), else the builtin; nginx re-reads per request. Write with npg_set_maintenance_page, revert with npg_reset_maintenance_page. expand=true lifts the result cap (2 x 256 KB).")
 async def npg_get_maintenance_page(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -3506,7 +3506,7 @@ async def npg_get_maintenance_page(expand: bool = False) -> dict:
         return _error_result(e)
 
 
-@mcp.tool(name="npg_set_maintenance_page", description="SET the shared maintenance page served by every host in maintenance that has no page of its own. REQUIRED: html (non-blank, <=256 KB, valid UTF-8, no NUL; scripts never run). Same rules as a custom error page; nginx reads it per request, so NO reload happens. Returns the page + builtin. Per-host pages: npg_update_proxy_host_maintenance. Revert with npg_reset_maintenance_page.")
+@mcp.tool(name="npg_set_maintenance_page", description="SET the shared maintenance page served by every host in maintenance that has no page of its own and no custom 503 error page. REQUIRED: html (non-blank, <=256 KB, valid UTF-8, no NUL; scripts never run). Same rules as a custom error page; nginx reads it per request, so NO reload happens. Returns the page + builtin. Per-host pages: npg_update_proxy_host_maintenance. Revert with npg_reset_maintenance_page.")
 async def npg_set_maintenance_page(html: str) -> dict:
     try:
         _validate_required("html", html)
@@ -3517,7 +3517,7 @@ async def npg_set_maintenance_page(html: str) -> dict:
         return _error_result(e)
 
 
-@mcp.tool(name="npg_reset_maintenance_page", description="DELETE the shared maintenance page and go back to NPG's built-in one. No reload — nginx reads the page per request. Answers with a confirmation message, not the page list — re-read with npg_get_maintenance_page. Hosts that have a page of their own are unaffected; clear one with npg_update_proxy_host_maintenance(host_id, html=\"\").")
+@mcp.tool(name="npg_reset_maintenance_page", description="DELETE the shared maintenance page. Hosts in maintenance without their own page then fall back to the custom 503 error page (if set), else NPG's built-in one. No reload — nginx reads the page per request. Answers with a confirmation message, not the page list — re-read with npg_get_maintenance_page. Hosts that have a page of their own are unaffected; clear one with npg_update_proxy_host_maintenance(host_id, html=\"\").")
 async def npg_reset_maintenance_page() -> dict:
     try:
         c = _get_client()

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.22.1] - 2026-12-07
+
+### What changed
+- **Descriptions synced to NPG v2.74.2 — descriptions and generated docs only, no signature and no tool-surface change.** The upstream release changed no routes and no request models (`swagger.yaml` differs only in `info.version`, 335 → 335 operations; `routes.go` identical), so nothing in the wrapper needed a code change, but two upstream behaviour changes made shipped descriptions wrong.
+- **`npg_clone_proxy_host` now documents what a clone copies and when it is refused.** Upstream v2.74.2 copies the source host's protection (global-WAF inheritance, its own fail2ban jail, the geo / security-header / bot-filter opt-out flags and the ForwardAuth sign-in) and **refuses** a clone of an Authelia/Authentik host when no certificate is chosen. Proven live on the test stack: clone without a cert → `{"success": false, "error": "NPG API returned HTTP 409: conflict: the source host signs in through authelia, which needs SSL; choose a certificate for the clone"}`; the same call with `certificate_id` → `201`, with `auth_provider_id` and `waf_use_global` copied and the clone's fail2ban reading back the source's `enabled=true / ban_time=0 / use_global=false / fail_codes=401,403,429` instead of the global defaults. The description (rewritten to 458 chars, under the 460 `DESC_LEN` cap) states all of it, so an agent can pre-empt the 409 instead of reading the generic "resource may already exist" hint.
+- **Maintenance-page fallback order documented.** Upstream now serves a host in maintenance `its own page → the shared page → the custom 503 error page → the built-in page` (verified in the rendered config on the test stack: `try_files /maintenance/<id>.html /maintenance/_shared.html /error_pages/503.html /maintenance/_builtin.html =503;`). `npg_get_maintenance_page`, `npg_set_maintenance_page`, `npg_reset_maintenance_page`, `npg_set_error_page` and `npg_get_error_pages` were corrected — previously they implied the shared page (or, after a reset, the built-in page) was the only fallback.
+- `tool-schemas.yaml`, `README.md` and `README.ko.md` regenerated with `regenerate_all_docs.py --write`; `--check` exits 0 (prose rules and `DESC_LEN` pass, longest description 460 chars).
+- Upstream changes deliberately **not** mirrored: the fail2ban / `waf_auto_ban_duration` before→after audit details (payload-only, no MCP tool enumerates those keys) and the maintenance 503 fallback implementation itself.
+
+### What's new
+- Nothing new in the served surface: **330 tools, read 152 / standard 281 / full 330** — unchanged, so `.env.example` tier counts did not move.
+
+### Breaking changes
+- None. Documentation-only release; every tool signature, body and response shape is byte-identical to 1.22.0.
+
 ## [1.22.0] - 2026-12-06
 
 ### What changed
