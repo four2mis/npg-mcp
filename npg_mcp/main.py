@@ -286,6 +286,23 @@ def _load_transport_security() -> transport_security.TransportSecuritySettings:
     )
 
 
+def _package_version() -> str:
+    """The installed npg-mcp distribution version ("unknown" if not installed).
+
+    Needed for ``initialize``→``serverInfo.version``: FastMCP has no ``version=``
+    parameter in mcp 1.29/1.30 and never forwards one to the low-level server, so
+    without this the SDK falls back to ``pkg_version("mcp")`` and reports the *MCP
+    SDK's* version instead of ours — a client then cannot tell which npg-mcp build
+    it is talking to. The version's single source of truth stays ``pyproject.toml``.
+    """
+    try:
+        from importlib.metadata import version as _dist_version
+
+        return _dist_version("npg-mcp")
+    except Exception:  # bare source checkout without installed metadata
+        return "unknown"
+
+
 mcp = FastMCP(
     name="npg-mcp",
     instructions=(
@@ -299,6 +316,12 @@ mcp = FastMCP(
     port=int(os.environ.get("MCP_PORT", "8081")),
     transport_security=_load_transport_security(),
 )
+
+# FastMCP does not forward a server version to the low-level MCP server (the
+# instance above has no `version=` parameter), so `initialize`→`serverInfo.version`
+# fell back to the mcp SDK's own package version. Brand the low-level server with
+# npg-mcp's version so clients can identify the build they are connected to.
+mcp._mcp_server.version = _package_version()
 
 
 def _get_client() -> client_mod.NPGClient:
@@ -4275,7 +4298,7 @@ async def npg_enable_waf_rule(host_id: str | int, rule_id: str | int) -> dict:
 
 # ── Logs ──────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_logs", description="GET access/error/WAF logs. limit≤200/offset; cursor=default sort; sort_by=timestamp pins via as_of. Filters: hosts, log_type, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap.")
+@mcp.tool(name="npg_get_logs", description="GET logs. log_type=access|error|modsec|stream, sort_order=asc|desc. limit<=200/offset; cursor=default sort; sort_by=timestamp needs as_of. Filters: hosts, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=any, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap.")
 async def npg_get_logs(
     host: str | None = None,
     status: int | None = None,

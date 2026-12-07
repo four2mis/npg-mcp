@@ -312,3 +312,37 @@ class TestExpandReachesTheBody:
         # Schema still advertises the parameter (clients must be able to ask).
         assert "expand" in tool.inputSchema.get("properties", {})
 
+
+class TestServerIdentity:
+    """``initialize``→``serverInfo`` must identify npg-mcp, not the MCP SDK.
+
+    FastMCP has no ``version=`` parameter and does not forward one to the
+    low-level server, so the SDK used to fall back to ``pkg_version("mcp")``
+    and every client saw the *SDK's* version instead of this build's.
+    """
+
+    def test_lowlevel_server_version_is_our_package_version(self):
+        from importlib.metadata import version as dist_version
+
+        options = main_mod.mcp._mcp_server.create_initialization_options()
+        assert options.server_name == "npg-mcp"
+        assert options.server_version == dist_version("npg-mcp")
+
+    def test_version_is_not_the_mcp_sdk_version(self):
+        from importlib.metadata import version as dist_version
+
+        sdk = dist_version("mcp")
+        ours = dist_version("npg-mcp")
+        options = main_mod.mcp._mcp_server.create_initialization_options()
+        if sdk != ours:
+            assert options.server_version != sdk
+
+    def test_package_version_degrades_to_unknown(self, monkeypatch):
+        import importlib.metadata
+
+        def _boom(name):
+            raise importlib.metadata.PackageNotFoundError(name)
+
+        monkeypatch.setattr(importlib.metadata, "version", _boom)
+        assert main_mod._package_version() == "unknown"
+
