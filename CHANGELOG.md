@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.22.2] - 2026-12-08
+
+### What changed
+- **`initialize` → `serverInfo.version` now reports the npg-mcp build, not the MCP SDK's version.** FastMCP (mcp 1.29/1.30) accepts no `version=` parameter and never forwards one to the low-level MCP server, so the SDK fell back to `pkg_version("mcp")` — every client that completed the transport handshake saw `1.30.0` (the SDK) while talking to a `1.22.1` wrapper, and no MCP-layer field named the wrapper build at all (`npg_get_server_info` reports the *NPG* version). Found by the 2026-12-08 full 330-tool sweep and reproduced live: `initialize` → `{'name': 'npg-mcp', 'version': '1.30.0'}` against an image whose `pip show npg-mcp` said `1.22.1`.
+- **`main.py` brands the low-level server from the installed distribution** — a new `_package_version()` helper reads `importlib.metadata.version("npg-mcp")` and is assigned to `mcp._mcp_server.version` right after the `FastMCP(...)` construction, so the version's single source of truth stays `pyproject.toml`. The helper degrades to `"unknown"` for a bare source checkout with no installed metadata instead of raising at import time, so an editable/uninstalled run still starts.
+- **`npg_get_logs` description now names its two closed enumerations.** `log_type` was described only as `log_type` and `sort_order` was not mentioned at all, so an agent had to guess the legal values — the description now states `log_type=access|error|modsec|stream` and `sort_order=asc|desc`, which are the `Literal` values the signature already enforced. The rewrite also trims the `block_reason` list to `cloud_provider_*` and `limit<=200`, keeping the description at 455 chars (under the 460 `DESC_LEN` cap) instead of overrunning it.
+- **`tests/test_server_info.py` pins the identity contract** (new `TestServerIdentity`, 3 cases): `serverInfo.server_version` equals the installed `npg-mcp` distribution version, is provably not the `mcp` SDK version (asserted only when the two differ), and `_package_version()` returns `"unknown"` when the distribution metadata is missing.
+- **Verification was HEAD-pinned, never prod.** Live MCP checks ran against a local image built from the verified commit (`local/npg-mcp:d3e5963@sha256:40d0c08abef91f8a5283997fcd1ef34b939b80774564e21cbf38d7ec9ff4c035`) fronting the disposable test NPG stack: `initialize` over HTTP now returns `{"name": "npg-mcp", "version": "1.22.1"}`, which cannot be the SDK fallback because that image's `mcp` package is 1.30.0. The `npg_get_logs` behaviour was re-exercised with fresh data — all four `log_type` values returned only their own rows (`access` 418, `error` warn, `modsec` rule 941100, `stream`), `sort_order` flipped oldest/newest on the same pair, `as_of`+`offset` paging and `next_cursor` paging both returned the expected pages, and edge cases (bogus enum rejected before invocation, empty string treated as absent, 300-char search, 2020 window, quote/`&`/`=` in a host name) all behaved as documented — 17/17 checks, 0 failures, fixtures cleaned up.
+
+### What's new
+- Nothing new in the served surface: **330 tools, read 152 / standard 281 / full 330** — unchanged, so `.env.example` tier counts did not move. No tool was added, removed, renamed, retyped or moved between tiers; the release adds an implementation helper (`_package_version`) and one new test class.
+
+### Breaking changes
+- (none) — no tool, parameter, default, auth path or configuration requirement changed, and every response body is byte-identical to 1.22.1. The only observable difference is that `serverInfo.version` now carries the wrapper's own version instead of the MCP SDK's, which is a correction of wrong metadata rather than a contract change.
+
 ## [1.22.1] - 2026-12-07
 
 ### What changed
