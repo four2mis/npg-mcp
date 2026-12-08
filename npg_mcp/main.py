@@ -624,6 +624,20 @@ _HTTP_METHODS = frozenset({
     "TRACE",
 })
 
+# ``GET /logs/stats`` documents that it takes "exactly the same filter
+# parameters as GET /logs, pagination and sorting excluded", but these five are
+# SILENTLY IGNORED there: probed against the running API on the test stack
+# (NPG 2.74.2) the stats endpoint returns the UNFILTERED count while the same
+# filter narrows GET /logs (proxy_host_id/upstream_status/rule_id/severity
+# returned 12 of 12 rows; /logs returned 0/1/0/0). Exposing them on the stats
+# tool would hand agents a confidently wrong number — the one thing the stats
+# tool exists to prevent — so npg_get_log_stats does not offer them (and rejects
+# proxy_host_id, which it used to accept, with an actionable error instead).
+# Re-probe before adding any of them back: a future NPG release may fix this.
+_STATS_IGNORED_FILTERS = frozenset({
+    "proxy_host_id", "rule_id", "severity", "upstream_addr", "upstream_status",
+})
+
 # MCP parameter name -> API body field for npg_update_proxy_host's PARTIAL
 # update. Hoisted out of the tool body because npg_bulk_update_proxy_hosts
 # applies one such field set to many hosts: two copies would drift, so both
@@ -944,12 +958,12 @@ def _log_filter_params(
 ) -> dict:
     """Build the query params shared by ``GET /logs`` and ``GET /logs/stats``.
 
-    Upstream documents ``/logs/stats`` as accepting "exactly the same filter
-    parameters as ``GET /logs``, pagination and sorting excluded", and the
-    running API honours the whole set (probed on the test stack, NPG 2.74.2).
-    Both tools therefore build their filters here instead of copy-pasting ~35
+    ``/logs/stats`` takes the ``/logs`` filter set minus pagination/sorting, so
+    both tools build their filters here instead of copy-pasting ~35
     ``if x is not None`` blocks: parity is structural, not something two
-    hand-maintained lists can drift out of.
+    hand-maintained lists can drift out of. The five filters upstream ignores on
+    the stats endpoint are listed in ``_STATS_IGNORED_FILTERS`` and are simply not
+    passed by ``npg_get_log_stats`` (see that tool for the rejection path).
 
     Semantics are byte-identical to the pre-refactor ``npg_get_logs`` body:
     blank scalars mean "not set" (the key is omitted), list params stay lists
@@ -4804,7 +4818,7 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy log count (npg_get_logs.total saturates). Takes EVERY npg_get_logs filter (see its schema) except paging/sorting: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, severity, rule_id, proxy_host_id, geo_country_code, block_reason, bot_category, exploit_rule, upstream_*, search/start/end (default last 24h), exclude_*. Unknown enums REJECTED. total_logs + top_*; expand lifts cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. Unknown enums rejected. total_logs + top_*; expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,
@@ -4821,9 +4835,6 @@ async def npg_get_log_stats(
     status_codes: list[int] | None = None,
     exclude_status_codes: list[int] | None = None,
     exclude_status_classes: list[str] | None = None,
-    severity: str | None = None,
-    rule_id: str | None = None,
-    proxy_host_id: str | None = None,
     geo_country_code: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
@@ -4831,8 +4842,6 @@ async def npg_get_log_stats(
     min_size: int | None = None,
     max_size: int | None = None,
     min_request_time: int | None = None,
-    upstream_addr: str | None = None,
-    upstream_status: str | None = None,
     block_reason: str | None = None,
     bot_category: str | None = None,
     exploit_rule: str | None = None,
@@ -4841,13 +4850,41 @@ async def npg_get_log_stats(
     exclude_uris: list[str] | None = None,
     exclude_hosts: list[str] | None = None,
     exclude_countries: list[str] | None = None,
+    # Declared only to be REJECTED — see the guard below. FastMCP silently drops
+    # an unknown argument (verified: extra args reach the tool as if absent, the
+    # call succeeds and the filter is simply not applied), so leaving these
+    # undeclared would turn a caller's filter into a confidently unfiltered count.
+    proxy_host_id: str | None = None,
+    rule_id: str | None = None,
+    severity: str | None = None,
+    upstream_addr: str | None = None,
+    upstream_status: str | None = None,
     expand: bool = False,
 ) -> dict:
     c = _get_client()
     try:
-        # Filters are built by the same helper npg_get_logs uses, so the two
-        # tools cannot drift: upstream documents /logs/stats as accepting
-        # exactly the /logs filter set, pagination and sorting excluded.
+        rejected = sorted(
+            name
+            for name, value in (
+                ("proxy_host_id", proxy_host_id),
+                ("rule_id", rule_id),
+                ("severity", severity),
+                ("upstream_addr", upstream_addr),
+                ("upstream_status", upstream_status),
+            )
+            if value is not None and str(value).strip()
+        )
+        if rejected:
+            raise ValueError(
+                f"{', '.join(rejected)} not honoured by GET /logs/stats: the NPG "
+                f"API ignores these filters here and answers with the UNFILTERED "
+                f"count (verified on 2.74.2, where the same filters narrow "
+                f"npg_get_logs). Filter by host/hosts (the proxy host's domain "
+                f"names) instead, or count rows from npg_get_logs. Every other "
+                f"/logs filter is supported."
+            )
+        # Filters come from the same builder npg_get_logs uses, so the two tools
+        # cannot drift on the filters this endpoint does honour.
         params = _log_filter_params(
             log_type=log_type,
             host=host,
@@ -4864,9 +4901,6 @@ async def npg_get_log_stats(
             status_codes=status_codes,
             exclude_status_codes=exclude_status_codes,
             exclude_status_classes=exclude_status_classes,
-            severity=severity,
-            rule_id=rule_id,
-            proxy_host_id=proxy_host_id,
             geo_country_code=geo_country_code,
             start_time=start_time,
             end_time=end_time,
@@ -4874,8 +4908,6 @@ async def npg_get_log_stats(
             min_size=min_size,
             max_size=max_size,
             min_request_time=min_request_time,
-            upstream_addr=upstream_addr,
-            upstream_status=upstream_status,
             block_reason=block_reason,
             bot_category=bot_category,
             exploit_rule=exploit_rule,

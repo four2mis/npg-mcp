@@ -2215,7 +2215,7 @@ npg_update_log_rules:
       required: false
 
 npg_get_log_stats:
-  description: "GET log stats — the ONLY trustworthy log count (npg_get_logs.total saturates). Takes EVERY npg_get_logs filter (see its schema) except paging/sorting: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, severity, rule_id, proxy_host_id, geo_country_code, block_reason, bot_category, exploit_rule, upstream_*, search/start/end (default last 24h), exclude_*. Unknown enums REJECTED. total_logs + top_*; expand lifts cap."
+  description: "GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. Unknown enums rejected. total_logs + top_*; expand lifts cap."
   parameters:
     - name: log_type
       type: string
@@ -2262,15 +2262,6 @@ npg_get_log_stats:
     - name: exclude_status_classes
       type: array<string>
       required: false
-    - name: severity
-      type: string
-      required: false
-    - name: rule_id
-      type: string
-      required: false
-    - name: proxy_host_id
-      type: string
-      required: false
     - name: geo_country_code
       type: string
       required: false
@@ -2291,12 +2282,6 @@ npg_get_log_stats:
       required: false
     - name: min_request_time
       type: integer
-      required: false
-    - name: upstream_addr
-      type: string
-      required: false
-    - name: upstream_status
-      type: string
       required: false
     - name: block_reason
       type: string
@@ -2321,6 +2306,28 @@ npg_get_log_stats:
       required: false
     - name: exclude_countries
       type: array<string>
+      required: false
+    - name: # Declared only to be REJECTED — see the guard below. FastMCP silently drops
+    # an unknown argument (verified
+      type: extra args reach the tool as if absent, the
+    # call succeeds and the filter is simply not applied)
+      required: true
+    - name: so leaving these
+    # undeclared would turn a caller's filter into a confidently unfiltered count.
+    proxy_host_id
+      type: string
+      required: false
+    - name: rule_id
+      type: string
+      required: false
+    - name: severity
+      type: string
+      required: false
+    - name: upstream_addr
+      type: string
+      required: false
+    - name: upstream_status
+      type: string
       required: false
     - name: expand
       type: boolean

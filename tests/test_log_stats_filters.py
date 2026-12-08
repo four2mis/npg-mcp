@@ -31,7 +31,19 @@ from typing import Any
 import pytest
 
 import npg_mcp.main as main_mod
-from npg_mcp.main import _BLOCK_REASONS, _HTTP_METHODS, _SEVERITIES, _STATUS_CLASSES
+from npg_mcp.main import (
+    _BLOCK_REASONS,
+    _HTTP_METHODS,
+    _STATS_IGNORED_FILTERS,
+    _STATUS_CLASSES,
+)
+
+# Filters the stats endpoint IGNORES upstream (probed: it answers with the
+# UNFILTERED count while the same filter narrows /logs). They must not be
+# forwarded, and the four that never existed there must not be exposed at all.
+STATS_UNSUPPORTED = {
+    "proxy_host_id", "rule_id", "severity", "upstream_addr", "upstream_status",
+}
 
 
 class _RecordingClient:
@@ -70,9 +82,11 @@ def _call(recording) -> tuple[str, dict | None]:
 _SHARED_FILTER_CASES = [
     ({"log_type": "access"}, {"log_type": "access"}),
     ({"host": "a.example.com"}, {"host": "a.example.com"}),
-    ({"hosts": ["a.example.com", "b.example.com"]}, {"hosts": ["a.example.com", "b.example.com"]}),
+    ({"hosts": ["a.example.com", "b.example.com"]},
+     {"hosts": ["a.example.com", "b.example.com"]}),
     ({"client_ip": "203.0.113.7"}, {"client_ip": "203.0.113.7"}),
-    ({"client_ips": ["203.0.113.7", "198.51.100.4"]}, {"client_ips": ["203.0.113.7", "198.51.100.4"]}),
+    ({"client_ips": ["203.0.113.7", "198.51.100.4"]},
+     {"client_ips": ["203.0.113.7", "198.51.100.4"]}),
     ({"uri": "/login"}, {"uri": "/login"}),
     ({"uris": ["/login", "/admin"]}, {"uris": ["/login", "/admin"]}),
     ({"user_agent": "curl/8"}, {"user_agent": "curl/8"}),
@@ -104,13 +118,19 @@ _SHARED_FILTER_CASES = [
     ({"exclude_ips": ["127.0.0.1"]}, {"exclude_ips": ["127.0.0.1"]}),
     ({"exclude_user_agents": ["Wget"]}, {"exclude_user_agents": ["Wget"]}),
     ({"exclude_uris": ["/health"]}, {"exclude_uris": ["/health"]}),
-    ({"exclude_hosts": ["internal.example.com"]}, {"exclude_hosts": ["internal.example.com"]}),
+    ({"exclude_hosts": ["internal.example.com"]},
+     {"exclude_hosts": ["internal.example.com"]}),
     ({"exclude_countries": ["--"]}, {"exclude_countries": ["--"]}),
 ]
 
 
+_STATS_CASES = [
+    case for case in _SHARED_FILTER_CASES if not (set(case[0]) & STATS_UNSUPPORTED)
+]
+
+
 class TestStatsFilterForwarding:
-    @pytest.mark.parametrize("kwargs,expected", _SHARED_FILTER_CASES)
+    @pytest.mark.parametrize("kwargs,expected", _STATS_CASES)
     def test_stats_forwards_each_filter(self, recording, kwargs, expected):
         result = _stats(**kwargs)
         assert result["success"] is True, result
@@ -163,7 +183,10 @@ class TestLogsParity:
             assert params == expected, kwargs
 
     def test_logs_keeps_paging_and_sorting_extras(self, recording):
-        result = _logs(limit=200, offset=500, sort_by="status_code", sort_order="desc", host="a.example.com")
+        result = _logs(
+            limit=200, offset=500, sort_by="status_code", sort_order="desc",
+            host="a.example.com",
+        )
         assert result["success"] is True, result
         _, params = _call(recording)
         # key order is part of the contract: httpx serialises dicts in order,
@@ -184,23 +207,36 @@ class TestLogsParity:
 
 
 class TestStatsSignature:
-    def test_stats_exposes_every_shared_filter(self):
+    def test_stats_exposes_every_honoured_shared_filter(self):
         stats_params = set(inspect.signature(main_mod.npg_get_log_stats).parameters)
         logs_params = set(inspect.signature(main_mod.npg_get_logs).parameters)
         shared = {
             "log_type", "host", "hosts", "client_ip", "client_ips", "uri", "uris",
             "user_agent", "user_agents", "status", "method", "status_classes",
             "status_codes", "exclude_status_codes", "exclude_status_classes",
-            "severity", "rule_id", "proxy_host_id", "geo_country_code",
-            "start_time", "end_time", "search", "min_size", "max_size",
-            "min_request_time", "upstream_addr", "upstream_status", "block_reason",
-            "bot_category", "exploit_rule", "exclude_ips", "exclude_user_agents",
-            "exclude_uris", "exclude_hosts", "exclude_countries",
+            "geo_country_code", "start_time", "end_time", "search", "min_size",
+            "max_size", "min_request_time", "block_reason", "bot_category",
+            "exploit_rule", "exclude_ips", "exclude_user_agents", "exclude_uris",
+            "exclude_hosts", "exclude_countries",
         }
         assert shared <= logs_params
         assert shared <= stats_params
         assert shared <= set(main_mod._log_filter_params.__code__.co_varnames)
-        assert stats_params == shared | {"expand"}
+        # The five filters /logs/stats ignores are declared only so a caller gets
+        # the rejection envelope (FastMCP would otherwise DROP the argument and
+        # answer with an unfiltered count).
+        assert stats_params == shared | set(_STATS_IGNORED_FILTERS) | {"expand"}
+
+    def test_ignored_filters_are_declared_but_rejected(self, recording):
+        """Undeclared is worse than rejected: FastMCP drops unknown arguments."""
+        stats_params = set(inspect.signature(main_mod.npg_get_log_stats).parameters)
+        assert set(_STATS_IGNORED_FILTERS) <= stats_params
+        assert STATS_UNSUPPORTED == set(_STATS_IGNORED_FILTERS)
+        for name in _STATS_IGNORED_FILTERS:
+            result = _stats(**{name: "x"})
+            assert result["success"] is False, (name, result)
+            assert name in result["error"], (name, result["error"])
+        assert recording.calls == []
 
     def test_stats_has_no_paging_or_sorting_params(self):
         # /logs/stats ignores them upstream — exposing them would silently lie
@@ -225,7 +261,6 @@ class TestStatsValidation:
         "kwargs,param,needle",
         [
             ({"block_reason": "BOGUS"}, "block_reason", "BOGUS"),
-            ({"severity": "warning"}, "severity", "warning"),
             ({"method": "BREW"}, "method", "BREW"),
             ({"status_classes": ["6xx"]}, "status_classes", "6xx"),
             ({"exclude_status_classes": ["9xx"]}, "exclude_status_classes", "9xx"),
@@ -242,16 +277,47 @@ class TestStatsValidation:
         assert "hint" in result
         assert recording.calls == [], "a rejected call must never reach the API"
 
+    def test_proxy_host_id_is_rejected_not_silently_unfiltered(self, recording):
+        # /logs/stats ignores proxy_host_id upstream: forwarding it would answer
+        # with the UNFILTERED count, so the tool refuses and points at host(s).
+        result = _stats(proxy_host_id="2b0f6f2e-0000-4000-8000-000000000001")
+        assert result["success"] is False, result
+        error = result["error"]
+        assert "proxy_host_id" in error
+        assert "host" in error and "npg_get_logs" in error
+        assert "hint" in result
+        assert recording.calls == []
+
+    @pytest.mark.parametrize(
+        "name,value", [("rule_id", "942100"), ("severity", "error"),
+                       ("upstream_addr", "10.0.0.5:8080"), ("upstream_status", "502")],
+    )
+    def test_other_ignored_filters_rejected(self, recording, name, value):
+        result = _stats(**{name: value})
+        assert result["success"] is False, (name, result)
+        assert name in result["error"], (name, result["error"])
+        assert "UNFILTERED" in result["error"], result["error"]
+        assert "hint" in result
+        assert recording.calls == []
+
+    def test_blank_proxy_host_id_stays_not_set(self, recording):
+        result = _stats(proxy_host_id="  ", severity="", upstream_status=" ")
+        assert result["success"] is True, result
+        _, params = _call(recording)
+        assert params is None
+
     def test_every_accepted_enum_value_round_trips(self, recording):
         for value in sorted(_BLOCK_REASONS):
             recording.calls.clear()
             assert _stats(block_reason=value)["success"] is True, value
-        for value in sorted(_SEVERITIES):
-            recording.calls.clear()
-            assert _stats(severity=value)["success"] is True, value
         for value in sorted(_STATUS_CLASSES):
             recording.calls.clear()
             assert _stats(status_classes=[value])["success"] is True, value
         for value in sorted(_HTTP_METHODS):
             recording.calls.clear()
             assert _stats(method=value.lower())["success"] is True, value
+        # severity stays a npg_get_logs-only filter: /logs/stats ignores it, so
+        # this tool declares it only to reject it (see the ignored-filter test).
+        stats_sig = inspect.signature(main_mod.npg_get_log_stats).parameters
+        assert "severity" in stats_sig and "severity" in _STATS_IGNORED_FILTERS
+        assert _stats(severity="error")["success"] is False
