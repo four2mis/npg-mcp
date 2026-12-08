@@ -586,6 +586,44 @@ _BULK_CERT_LIMIT = 20
 # into the remainder is what npg_view_log_file(offset/lines) is for.
 _LOG_DOWNLOAD_MAX_BYTES = 262144  # 256 KB
 
+# ── Log filter enums (client-side validation) ─────────────────────────────
+# The NPG API DROPS an unrecognised log filter instead of rejecting it: the
+# swagger for GET /logs says log_type/severity/block_reason outside their enum
+# and unparseable numbers/timestamps are "silently ignored -- the response is
+# then *less* filtered than requested", and sort_by falls back to created_at
+# DESC. A typo is therefore indistinguishable from a working filter, and
+# log_type=<typo> returns MORE rows than log_type=access (every log type).
+# Only the status-code filters are validated upstream (400). Validating here
+# turns a silently wrong count into an actionable error naming the accepted
+# values. Drift: swagger.yaml `GET /logs` parameters -> *.enum is the source
+# of truth; extend these sets when a new NPG release adds a value.
+#
+# These filters stay declared ``str | None`` and are validated in the tool body
+# rather than typed ``Literal[...]``: a pydantic Literal rejects ``""`` at the
+# transport layer, but a blank value must keep meaning "not set" (the request
+# stays byte-identical for callers that build params conditionally), and the
+# rejection has to arrive as the {"success": False, "error", "hint"} envelope
+# agents already parse instead of an opaque validation error.
+_BLOCK_REASONS = frozenset({
+    "blocked", "none", "waf", "bot_filter", "rate_limit", "geo_block",
+    "exploit_block", "banned_ip", "uri_block", "cloud_provider_challenge",
+    "cloud_provider_block", "access_denied", "filter_subscription",
+})
+_SEVERITIES = frozenset({
+    "debug", "info", "notice", "warn", "error", "crit", "alert", "emerg",
+})
+_SORT_BY = frozenset({
+    "created_at", "timestamp", "body_bytes_sent", "request_time",
+    "status_code", "client_ip", "host",
+})
+_STATUS_CLASSES = frozenset({"1xx", "2xx", "3xx", "4xx", "5xx"})
+_LOG_TYPES = frozenset({"access", "error", "modsec", "stream"})
+_SORT_ORDERS = frozenset({"asc", "desc"})
+_HTTP_METHODS = frozenset({
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT",
+    "TRACE",
+})
+
 # MCP parameter name -> API body field for npg_update_proxy_host's PARTIAL
 # update. Hoisted out of the tool body because npg_bulk_update_proxy_hosts
 # applies one such field set to many hosts: two copies would drift, so both
@@ -742,6 +780,86 @@ def _validate_query_int(name: str, value: int | None) -> None:
         raise ValueError(f"{name} must be a non-negative integer (got: {value!r})")
     if value < 0:
         raise ValueError(f"{name} must be a non-negative integer (got: {value!r})")
+
+
+def _validate_enum(
+    name: str, value, allowed: frozenset[str], *, blank_ok: bool = True
+) -> None:
+    """Reject an out-of-enum filter value locally, before the API call.
+
+    Upstream silently DROPS such a filter (see ``_BLOCK_REASONS``), so a typo
+    comes back as HTTP 200 with a *less* filtered result set. ``None`` and (by
+    default) a blank string keep meaning "not set", so an omitted param stays
+    byte-identical to the pre-validation request. Raising ValueError lands in
+    the tool's ``except`` block and surfaces as the standard
+    ``{"success": False, "error": ..., "hint": ...}`` envelope, naming every
+    accepted value so the caller can correct the call in one retry.
+    """
+    if value is None:
+        return
+    text = str(value).strip()
+    if not text and blank_ok:
+        return
+    if text not in allowed:
+        raise ValueError(
+            f"invalid {name} {value!r}: expected one of "
+            f"{', '.join(sorted(allowed))}. The NPG API would silently ignore "
+            f"an unrecognised {name} and return UNFILTERED data, so it is "
+            f"rejected here instead."
+        )
+
+
+def _validate_enum_list(
+    name: str, values: list[str] | None, allowed: frozenset[str]
+) -> None:
+    """Validate every entry of a repeatable enum filter (blank entries fail)."""
+    for value in values or []:
+        _validate_enum(f"{name} entry", value, allowed, blank_ok=False)
+
+
+def _validate_status_code(name: str, value) -> None:
+    """Reject a status filter that is not a real HTTP status code.
+
+    Upstream ignores ``status_code <= 0`` (silently unfiltered) and answers 400
+    for out-of-range entries in the LIST forms; range-checking both here names
+    the parameter and keeps the failure inside the standard envelope.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"invalid {name} {value!r}: expected an HTTP status code 100-599"
+        )
+    if not 100 <= value <= 599:
+        raise ValueError(
+            f"invalid {name} {value!r}: expected an HTTP status code 100-599 "
+            f"(omit the filter for all statuses). The NPG API would silently "
+            f"ignore an out-of-range {name} and return UNFILTERED data."
+        )
+
+
+def _validate_status_codes(name: str, values: list[int] | None) -> None:
+    """Validate every entry of a repeatable status-code filter."""
+    for value in values or []:
+        _validate_status_code(f"{name} entry", value)
+
+
+def _validate_http_method(method: str) -> str:
+    """Upper-case an HTTP verb and reject anything that is not one.
+
+    Upstream compares ``method`` exactly, so a lower-case "get" matches no rows
+    (a silent, wrong "no traffic" answer). Normalising fixes that; rejecting a
+    non-verb keeps the filter from being dropped upstream.
+
+    Returns the normalised (upper-case) verb to forward.
+    """
+    text = str(method).strip().upper()
+    if text not in _HTTP_METHODS:
+        raise ValueError(
+            f"invalid method {method!r}: expected an HTTP verb "
+            f"({', '.join(sorted(_HTTP_METHODS))}). An unrecognised verb "
+            f"matches no rows, which reads as 'no traffic'; use one of the "
+            f"listed verbs."
+        )
+    return text
 
 
 def _list_params(limit: int | None, offset: int | None = None, page: int | None = None) -> dict:
@@ -4356,7 +4474,7 @@ async def npg_enable_waf_rule(host_id: str | int, rule_id: str | int) -> dict:
 
 # ── Logs ──────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_logs", description="GET logs. log_type=access|error|modsec|stream, sort_order=asc|desc. limit<=200/offset; cursor=default sort; sort_by=timestamp needs as_of. Filters: hosts, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=any, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap.")
+@mcp.tool(name="npg_get_logs", description="GET logs. log_type=access|error|modsec|stream; sort_by any enum column (timestamp needs as_of); sort_order asc|desc; limit<=200/offset, cursor=default sort. block_reason='blocked'(any)|none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; other filters: see schema. Unknown enum/verb/status is REJECTED with accepted values (the API drops it → UNFILTERED). expand lifts cap.")
 async def npg_get_logs(
     host: str | None = None,
     status: int | None = None,
@@ -4411,6 +4529,7 @@ async def npg_get_logs(
         if cursor is not None and str(cursor).strip():
             params["cursor"] = str(cursor)
         if log_type is not None:
+            _validate_enum("log_type", log_type, _LOG_TYPES)
             params["log_type"] = log_type
         if host is not None and str(host).strip():
             params["host"] = str(host)
@@ -4430,18 +4549,26 @@ async def npg_get_logs(
             params["user_agents"] = [str(v) for v in user_agents]
         if status is not None:
             _validate_query_int("status", status)
+            _validate_status_code("status", status)
             params["status_code"] = status
         if method is not None and str(method).strip():
-            params["method"] = str(method)
+            params["method"] = _validate_http_method(method)
         if status_classes:
-            params["status_classes"] = [str(v) for v in status_classes]
+            _validate_enum_list("status_classes", status_classes, _STATUS_CLASSES)
+            params["status_classes"] = [str(v).strip() for v in status_classes]
         if status_codes:
+            _validate_status_codes("status_codes", status_codes)
             params["status_codes"] = [int(v) for v in status_codes]
         if exclude_status_codes:
+            _validate_status_codes("exclude_status_codes", exclude_status_codes)
             params["exclude_status_codes"] = [int(v) for v in exclude_status_codes]
         if exclude_status_classes:
-            params["exclude_status_classes"] = [str(v) for v in exclude_status_classes]
+            _validate_enum_list(
+                "exclude_status_classes", exclude_status_classes, _STATUS_CLASSES
+            )
+            params["exclude_status_classes"] = [str(v).strip() for v in exclude_status_classes]
         if severity is not None and str(severity).strip():
+            _validate_enum("severity", severity, _SEVERITIES)
             params["severity"] = str(severity)
         if rule_id is not None and str(rule_id).strip():
             params["rule_id"] = str(rule_id)
@@ -4469,6 +4596,7 @@ async def npg_get_logs(
         if upstream_status is not None and str(upstream_status).strip():
             params["upstream_status"] = str(upstream_status)
         if block_reason is not None and str(block_reason).strip():
+            _validate_enum("block_reason", block_reason, _BLOCK_REASONS)
             params["block_reason"] = str(block_reason)
         if bot_category is not None and str(bot_category).strip():
             params["bot_category"] = str(bot_category)
@@ -4485,8 +4613,10 @@ async def npg_get_logs(
         if exclude_countries:
             params["exclude_countries"] = [str(v) for v in exclude_countries]
         if sort_by is not None and str(sort_by).strip():
+            _validate_enum("sort_by", sort_by, _SORT_BY)
             params["sort_by"] = str(sort_by)
         if sort_order is not None:
+            _validate_enum("sort_order", sort_order, _SORT_ORDERS)
             params["sort_order"] = sort_order
         if as_of is not None and str(as_of).strip():
             params["as_of"] = str(as_of)
@@ -4569,7 +4699,7 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream only in total_logs), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. No start/end=LAST 24 HOURS. expand lifts cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream in total_logs only), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: same enum as npg_get_logs ('blocked'=ANY blocked incl WAF); an unknown value is REJECTED with the accepted list (the API would drop it and return UNFILTERED). No start/end=LAST 24 HOURS. expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,
@@ -4585,6 +4715,7 @@ async def npg_get_log_stats(
     try:
         params: dict = {}
         if log_type is not None:
+            _validate_enum("log_type", log_type, _LOG_TYPES)
             params["log_type"] = log_type
         if host is not None and str(host).strip():
             params["host"] = str(host)
@@ -4597,6 +4728,7 @@ async def npg_get_log_stats(
         if proxy_host_id is not None and str(proxy_host_id).strip():
             params["proxy_host_id"] = str(proxy_host_id)
         if block_reason is not None and str(block_reason).strip():
+            _validate_enum("block_reason", block_reason, _BLOCK_REASONS)
             params["block_reason"] = str(block_reason)
         if search is not None and str(search).strip():
             params["search"] = str(search)

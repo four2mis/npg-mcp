@@ -2013,7 +2013,7 @@ npg_enable_waf_rule:
       required: true
 
 npg_get_logs:
-  description: "GET logs. log_type=access|error|modsec|stream, sort_order=asc|desc. limit<=200/offset; cursor=default sort; sort_by=timestamp needs as_of. Filters: hosts, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=any, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap."
+  description: "GET logs. log_type=access|error|modsec|stream; sort_by any enum column (timestamp needs as_of); sort_order asc|desc; limit<=200/offset, cursor=default sort. block_reason='blocked'(any)|none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; other filters: see schema. Unknown enum/verb/status is REJECTED with accepted values (the API drops it → UNFILTERED). expand lifts cap."
   parameters:
     - name: host
       type: string
@@ -2215,7 +2215,7 @@ npg_update_log_rules:
       required: false
 
 npg_get_log_stats:
-  description: "GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream only in total_logs), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. No start/end=LAST 24 HOURS. expand lifts cap."
+  description: "GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream in total_logs only), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: same enum as npg_get_logs ('blocked'=ANY blocked incl WAF); an unknown value is REJECTED with the accepted list (the API would drop it and return UNFILTERED). No start/end=LAST 24 HOURS. expand lifts cap."
   parameters:
     - name: log_type
       type: string
