@@ -371,6 +371,11 @@ _BULK_WRITE_CONCURRENCY = 8    # parallel PUT/DELETE per bulk mutator batch
 _BULK_RENEW_CONCURRENCY = 4    # ACME-friendly cap for bulk certificate renewals
 _BULK_HOST_CONCURRENCY = 16    # concurrent per-host workers in npg_bulk_get_proxy_host_full
 _BULK_SECTION_CONCURRENCY = 8  # concurrent section GETs per host worker (two-level cap)
+# Concurrency cap for the bulk upstream probe. Each unit of work here is a
+# real network dial to a backend (not a cheap config GET): the API's probe
+# spends up to 5s per host and may retry private targets via curl inside the
+# nginx container, so the cap stays below _BULK_SECTION_CONCURRENCY.
+_BULK_PROBE_CONCURRENCY = 6
 
 
 async def _gather_bounded(limit: int, coros) -> list:
@@ -2969,6 +2974,59 @@ async def npg_probe_upstream(host_id: str | int) -> dict:
         c = _get_client()
         data = await _api(c.post, f"/api/v1/test/proxy-host/{_id_path(host_id)}")
         return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_bulk_probe_upstreams", description="PROBE upstream reachability across MANY hosts in one call (POST /test/proxy-host/{id}: HEAD, TLS verify off, 5s timeout; private IPs retried inside nginx). REQUIRED: host_ids (max 50). status ok|error is DATA — an unreachable backend is NOT success:false; only transport/404s reach hosts_failed, and dead[] lists status=error hosts. One bad host never aborts. Loopback forward_host is dialled inside nginx: can read false-red. Single: npg_probe_upstream.")
+async def npg_bulk_probe_upstreams(host_ids: list[str | int]) -> dict:
+    """Probe many hosts' upstream reachability with bounded concurrency."""
+    try:
+        _validate_required("host_ids", host_ids)
+        if len(host_ids) > _BULK_HOST_LIMIT:
+            raise ValueError(
+                f"host_ids exceeds the limit of {_BULK_HOST_LIMIT} hosts per bulk call "
+                f"(got {len(host_ids)})"
+            )
+        c = _get_client()
+
+        # Dedupe on the URL-encoded id in first-seen order — identical contract
+        # to npg_bulk_get_proxy_host_full: the encoded form is what the probe
+        # URL interpolates, the raw spelling is echoed back as host_id.
+        seen: set[str] = set()
+        ordered: list[tuple[str, str]] = []
+        for host_id in host_ids:
+            key = _id_path(host_id)
+            if key not in seen:
+                seen.add(key)
+                ordered.append((key, _id_str(host_id)))
+
+        async def _one(hid: str, display: str) -> dict:
+            entry: dict = {"host_id": display, "success": True}
+            try:
+                data = await _api(c.post, f"/api/v1/test/proxy-host/{hid}")
+                entry["data"] = data
+                # status ok|error is DATA, not an envelope failure: an
+                # unreachable backend answers 200 with status="error" and the
+                # probe itself succeeded. Only transport/404 failures mark the
+                # entry unsuccessful and reach hosts_failed. Stream hosts
+                # answer with upstream + response_time_ms and no status_code —
+                # passed through untouched.
+                entry["status"] = data.get("status") if isinstance(data, dict) else None
+            except Exception as he:
+                entry["success"] = False
+                _entry_error(entry, he)
+            return entry
+
+        # Bounded fan-out: each in-flight call is a 5s-ceiling network dial
+        # (plus a possible private-IP retry inside nginx), so the cap is
+        # _BULK_PROBE_CONCURRENCY rather than the write/section caps.
+        results = await _gather_bounded(_BULK_PROBE_CONCURRENCY,
+                                        (_one(h, disp) for h, disp in ordered))
+        hosts_failed = sorted(entry["host_id"] for entry in results if not entry["success"])
+        dead = sorted(entry["host_id"] for entry in results
+                      if entry["success"] and entry.get("status") == "error")
+        return {"success": True, "data": results,
+                "hosts_failed": hosts_failed, "dead": dead}
     except Exception as e:
         return _error_result(e)
 

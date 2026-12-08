@@ -381,6 +381,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "npg_bulk_export_proxy_hosts": ("proxy:read", "waf:read"),
     "npg_bulk_get_proxy_host_full": ("proxy:read", "waf:read"),
     "npg_bulk_import_proxy_hosts": ("proxy:write",),
+    "npg_bulk_probe_upstreams": ("proxy:read",),
     "npg_bulk_renew_certificates": ("certificate:write",),
     "npg_bulk_set_proxy_hosts_enabled": ("proxy:write",),
     "npg_bulk_unban_ips": ("waf:write",),

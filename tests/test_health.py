@@ -159,7 +159,8 @@ class TestHealthIsNotAnMCPTool:
         # 324 → 325: npg_get_proxy_hosts_diagnosis (fleet-wide diagnosis).
         # 325 → 330: NPG v2.74.0 sync — the two per-host maintenance tools and
         # the three shared maintenance-page tools.
-        assert len(names) == 330
+        # 330 → 331: npg_bulk_probe_upstreams (fleet-wide reachability probe).
+        assert len(names) == 331
 
 
 class TestAccessLogRequestId:

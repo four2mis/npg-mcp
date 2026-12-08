@@ -739,6 +739,13 @@ npg_probe_upstream:
       type: integer | string
       required: true
 
+npg_bulk_probe_upstreams:
+  description: "PROBE upstream reachability across MANY hosts in one call (POST /test/proxy-host/{id}: HEAD, TLS verify off, 5s timeout; private IPs retried inside nginx). REQUIRED: host_ids (max 50). status ok|error is DATA — an unreachable backend is NOT success:false; only transport/404s reach hosts_failed, and dead[] lists status=error hosts. One bad host never aborts. Loopback forward_host is dialled inside nginx: can read false-red. Single: npg_probe_upstream."
+  parameters:
+    - name: host_ids
+      type: array<st> | int]
+      required: true
+
 npg_validate_nginx_config:
   description: "VALIDATE the running nginx config via dry-run `nginx -t` — NO reload, no changes (POST /test/nginx-config). Read-only. Returns status=ok on valid, or success=false with the raw error output. Use npg_sync_proxy_hosts first if you just edited hosts."
   parameters: []
@@ -2006,7 +2013,7 @@ npg_enable_waf_rule:
       required: true
 
 npg_get_logs:
-  description: "GET access/error/WAF logs. limit≤200/offset; cursor=default sort; sort_by=timestamp pins via as_of. Filters: hosts, log_type, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=ANY blocked incl WAF, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_{challenge,block}|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap."
+  description: "GET logs. log_type=access|error|modsec|stream, sort_order=asc|desc. limit<=200/offset; cursor=default sort; sort_by=timestamp needs as_of. Filters: hosts, status/method, client_ip/uri, geo, severity, rule_id, proxy_host_id, start/end (24h default), search. block_reason: 'blocked'=any, else none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; invalid=UNFILTERED. expand lifts cap."
   parameters:
     - name: host
       type: string
