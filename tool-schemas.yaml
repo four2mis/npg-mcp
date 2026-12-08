@@ -2215,7 +2215,7 @@ npg_update_log_rules:
       required: false
 
 npg_get_log_stats:
-  description: "GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream in total_logs only), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: same enum as npg_get_logs ('blocked'=ANY blocked incl WAF); an unknown value is REJECTED with the accepted list (the API would drop it and return UNFILTERED). No start/end=LAST 24 HOURS. expand lifts cap."
+  description: "GET log stats — the ONLY trustworthy log count (npg_get_logs.total saturates). Takes EVERY npg_get_logs filter (see its schema) except paging/sorting: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, severity, rule_id, proxy_host_id, geo_country_code, block_reason, bot_category, exploit_rule, upstream_*, search/start/end (default last 24h), exclude_*. Unknown enums REJECTED. total_logs + top_*; expand lifts cap."
   parameters:
     - name: log_type
       type: string
@@ -2223,7 +2223,55 @@ npg_get_log_stats:
     - name: host
       type: string
       required: false
+    - name: hosts
+      type: array<string>
+      required: false
     - name: client_ip
+      type: string
+      required: false
+    - name: client_ips
+      type: array<string>
+      required: false
+    - name: uri
+      type: string
+      required: false
+    - name: uris
+      type: array<string>
+      required: false
+    - name: user_agent
+      type: string
+      required: false
+    - name: user_agents
+      type: array<string>
+      required: false
+    - name: status
+      type: integer
+      required: false
+    - name: method
+      type: string
+      required: false
+    - name: status_classes
+      type: array<string>
+      required: false
+    - name: status_codes
+      type: array<integer>
+      required: false
+    - name: exclude_status_codes
+      type: array<integer>
+      required: false
+    - name: exclude_status_classes
+      type: array<string>
+      required: false
+    - name: severity
+      type: string
+      required: false
+    - name: rule_id
+      type: string
+      required: false
+    - name: proxy_host_id
+      type: string
+      required: false
+    - name: geo_country_code
       type: string
       required: false
     - name: start_time
@@ -2232,14 +2280,47 @@ npg_get_log_stats:
     - name: end_time
       type: string
       required: false
-    - name: proxy_host_id
+    - name: search
+      type: string
+      required: false
+    - name: min_size
+      type: integer
+      required: false
+    - name: max_size
+      type: integer
+      required: false
+    - name: min_request_time
+      type: integer
+      required: false
+    - name: upstream_addr
+      type: string
+      required: false
+    - name: upstream_status
       type: string
       required: false
     - name: block_reason
       type: string
       required: false
-    - name: search
+    - name: bot_category
       type: string
+      required: false
+    - name: exploit_rule
+      type: string
+      required: false
+    - name: exclude_ips
+      type: array<string>
+      required: false
+    - name: exclude_user_agents
+      type: array<string>
+      required: false
+    - name: exclude_uris
+      type: array<string>
+      required: false
+    - name: exclude_hosts
+      type: array<string>
+      required: false
+    - name: exclude_countries
+      type: array<string>
       required: false
     - name: expand
       type: boolean

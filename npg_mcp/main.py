@@ -904,6 +904,156 @@ def _list_params_per_page(limit: int | None = None, offset: int | None = None, p
     return params
 
 
+def _log_filter_params(
+    *,
+    log_type: str | None = None,
+    host: str | None = None,
+    hosts: list[str] | None = None,
+    client_ip: str | None = None,
+    client_ips: list[str] | None = None,
+    uri: str | None = None,
+    uris: list[str] | None = None,
+    user_agent: str | None = None,
+    user_agents: list[str] | None = None,
+    status: int | None = None,
+    method: str | None = None,
+    status_classes: list[str] | None = None,
+    status_codes: list[int] | None = None,
+    exclude_status_codes: list[int] | None = None,
+    exclude_status_classes: list[str] | None = None,
+    severity: str | None = None,
+    rule_id: str | None = None,
+    proxy_host_id: str | None = None,
+    geo_country_code: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    search: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    min_request_time: int | None = None,
+    upstream_addr: str | None = None,
+    upstream_status: str | None = None,
+    block_reason: str | None = None,
+    bot_category: str | None = None,
+    exploit_rule: str | None = None,
+    exclude_ips: list[str] | None = None,
+    exclude_user_agents: list[str] | None = None,
+    exclude_uris: list[str] | None = None,
+    exclude_hosts: list[str] | None = None,
+    exclude_countries: list[str] | None = None,
+) -> dict:
+    """Build the query params shared by ``GET /logs`` and ``GET /logs/stats``.
+
+    Upstream documents ``/logs/stats`` as accepting "exactly the same filter
+    parameters as ``GET /logs``, pagination and sorting excluded", and the
+    running API honours the whole set (probed on the test stack, NPG 2.74.2).
+    Both tools therefore build their filters here instead of copy-pasting ~35
+    ``if x is not None`` blocks: parity is structural, not something two
+    hand-maintained lists can drift out of.
+
+    Semantics are byte-identical to the pre-refactor ``npg_get_logs`` body:
+    blank scalars mean "not set" (the key is omitted), list params stay lists
+    (httpx repeats the query key), status codes are ints, ``status`` maps to the
+    API's ``status_code``, ``method`` is upper-cased, and every enumeration is
+    validated locally (see the ``_validate_*`` helpers) so a typo fails with the
+    accepted values instead of upstream silently dropping the filter.
+
+    Callers add their own extras: ``npg_get_logs`` prepends the paging keys and
+    appends ``sort_by``/``sort_order``/``as_of``; ``/logs/stats`` accepts none of
+    those (sending them is a silent no-op upstream).
+
+    Raises ValueError on an invalid filter value — the tool bodies' ``except``
+    turns that into the standard ``{"success": False, "error", "hint"}``
+    envelope before any HTTP call is made.
+    """
+    params: dict = {}
+    if log_type is not None:
+        _validate_enum("log_type", log_type, _LOG_TYPES)
+        params["log_type"] = log_type
+    if host is not None and str(host).strip():
+        params["host"] = str(host)
+    if hosts:
+        params["hosts"] = [str(v) for v in hosts]
+    if client_ip is not None and str(client_ip).strip():
+        params["client_ip"] = str(client_ip)
+    if client_ips:
+        params["client_ips"] = [str(v) for v in client_ips]
+    if uri is not None and str(uri).strip():
+        params["uri"] = str(uri)
+    if uris:
+        params["uris"] = [str(v) for v in uris]
+    if user_agent is not None and str(user_agent).strip():
+        params["user_agent"] = str(user_agent)
+    if user_agents:
+        params["user_agents"] = [str(v) for v in user_agents]
+    if status is not None:
+        _validate_query_int("status", status)
+        _validate_status_code("status", status)
+        params["status_code"] = status
+    if method is not None and str(method).strip():
+        params["method"] = _validate_http_method(method)
+    if status_classes:
+        _validate_enum_list("status_classes", status_classes, _STATUS_CLASSES)
+        params["status_classes"] = [str(v).strip() for v in status_classes]
+    if status_codes:
+        _validate_status_codes("status_codes", status_codes)
+        params["status_codes"] = [int(v) for v in status_codes]
+    if exclude_status_codes:
+        _validate_status_codes("exclude_status_codes", exclude_status_codes)
+        params["exclude_status_codes"] = [int(v) for v in exclude_status_codes]
+    if exclude_status_classes:
+        _validate_enum_list(
+            "exclude_status_classes", exclude_status_classes, _STATUS_CLASSES
+        )
+        params["exclude_status_classes"] = [str(v).strip() for v in exclude_status_classes]
+    if severity is not None and str(severity).strip():
+        _validate_enum("severity", severity, _SEVERITIES)
+        params["severity"] = str(severity)
+    if rule_id is not None and str(rule_id).strip():
+        params["rule_id"] = str(rule_id)
+    if proxy_host_id is not None and str(proxy_host_id).strip():
+        params["proxy_host_id"] = str(proxy_host_id)
+    if geo_country_code is not None and str(geo_country_code).strip():
+        params["geo_country_code"] = str(geo_country_code)
+    if start_time is not None and str(start_time).strip():
+        params["start_time"] = str(start_time)
+    if end_time is not None and str(end_time).strip():
+        params["end_time"] = str(end_time)
+    if search is not None and str(search).strip():
+        params["search"] = str(search)
+    if min_size is not None:
+        _validate_query_int("min_size", min_size)
+        params["min_size"] = min_size
+    if max_size is not None:
+        _validate_query_int("max_size", max_size)
+        params["max_size"] = max_size
+    if min_request_time is not None:
+        _validate_query_int("min_request_time", min_request_time)
+        params["min_request_time"] = min_request_time
+    if upstream_addr is not None and str(upstream_addr).strip():
+        params["upstream_addr"] = str(upstream_addr)
+    if upstream_status is not None and str(upstream_status).strip():
+        params["upstream_status"] = str(upstream_status)
+    if block_reason is not None and str(block_reason).strip():
+        _validate_enum("block_reason", block_reason, _BLOCK_REASONS)
+        params["block_reason"] = str(block_reason)
+    if bot_category is not None and str(bot_category).strip():
+        params["bot_category"] = str(bot_category)
+    if exploit_rule is not None and str(exploit_rule).strip():
+        params["exploit_rule"] = str(exploit_rule)
+    if exclude_ips:
+        params["exclude_ips"] = [str(v) for v in exclude_ips]
+    if exclude_user_agents:
+        params["exclude_user_agents"] = [str(v) for v in exclude_user_agents]
+    if exclude_uris:
+        params["exclude_uris"] = [str(v) for v in exclude_uris]
+    if exclude_hosts:
+        params["exclude_hosts"] = [str(v) for v in exclude_hosts]
+    if exclude_countries:
+        params["exclude_countries"] = [str(v) for v in exclude_countries]
+    return params
+
+
 def _mcp_slice_response(data, limit: int | None, offset: int | None, unit: str = "items", key: str = "data") -> tuple[object, dict | None]:
     """MCP-side limit/offset paging for list endpoints whose upstream API
     ignores pagination query params (verified per-endpoint against the live
@@ -4528,90 +4678,45 @@ async def npg_get_logs(
         params = _list_params_per_page(limit=limit, offset=None if cursor else offset)
         if cursor is not None and str(cursor).strip():
             params["cursor"] = str(cursor)
-        if log_type is not None:
-            _validate_enum("log_type", log_type, _LOG_TYPES)
-            params["log_type"] = log_type
-        if host is not None and str(host).strip():
-            params["host"] = str(host)
-        if hosts:
-            params["hosts"] = [str(v) for v in hosts]
-        if client_ip is not None and str(client_ip).strip():
-            params["client_ip"] = str(client_ip)
-        if client_ips:
-            params["client_ips"] = [str(v) for v in client_ips]
-        if uri is not None and str(uri).strip():
-            params["uri"] = str(uri)
-        if uris:
-            params["uris"] = [str(v) for v in uris]
-        if user_agent is not None and str(user_agent).strip():
-            params["user_agent"] = str(user_agent)
-        if user_agents:
-            params["user_agents"] = [str(v) for v in user_agents]
-        if status is not None:
-            _validate_query_int("status", status)
-            _validate_status_code("status", status)
-            params["status_code"] = status
-        if method is not None and str(method).strip():
-            params["method"] = _validate_http_method(method)
-        if status_classes:
-            _validate_enum_list("status_classes", status_classes, _STATUS_CLASSES)
-            params["status_classes"] = [str(v).strip() for v in status_classes]
-        if status_codes:
-            _validate_status_codes("status_codes", status_codes)
-            params["status_codes"] = [int(v) for v in status_codes]
-        if exclude_status_codes:
-            _validate_status_codes("exclude_status_codes", exclude_status_codes)
-            params["exclude_status_codes"] = [int(v) for v in exclude_status_codes]
-        if exclude_status_classes:
-            _validate_enum_list(
-                "exclude_status_classes", exclude_status_classes, _STATUS_CLASSES
+        params.update(
+            _log_filter_params(
+                log_type=log_type,
+                host=host,
+                hosts=hosts,
+                client_ip=client_ip,
+                client_ips=client_ips,
+                uri=uri,
+                uris=uris,
+                user_agent=user_agent,
+                user_agents=user_agents,
+                status=status,
+                method=method,
+                status_classes=status_classes,
+                status_codes=status_codes,
+                exclude_status_codes=exclude_status_codes,
+                exclude_status_classes=exclude_status_classes,
+                severity=severity,
+                rule_id=rule_id,
+                proxy_host_id=proxy_host_id,
+                geo_country_code=geo_country_code,
+                start_time=start_time,
+                end_time=end_time,
+                search=search,
+                min_size=min_size,
+                max_size=max_size,
+                min_request_time=min_request_time,
+                upstream_addr=upstream_addr,
+                upstream_status=upstream_status,
+                block_reason=block_reason,
+                bot_category=bot_category,
+                exploit_rule=exploit_rule,
+                exclude_ips=exclude_ips,
+                exclude_user_agents=exclude_user_agents,
+                exclude_uris=exclude_uris,
+                exclude_hosts=exclude_hosts,
+                exclude_countries=exclude_countries,
             )
-            params["exclude_status_classes"] = [str(v).strip() for v in exclude_status_classes]
-        if severity is not None and str(severity).strip():
-            _validate_enum("severity", severity, _SEVERITIES)
-            params["severity"] = str(severity)
-        if rule_id is not None and str(rule_id).strip():
-            params["rule_id"] = str(rule_id)
-        if proxy_host_id is not None and str(proxy_host_id).strip():
-            params["proxy_host_id"] = str(proxy_host_id)
-        if geo_country_code is not None and str(geo_country_code).strip():
-            params["geo_country_code"] = str(geo_country_code)
-        if start_time is not None and str(start_time).strip():
-            params["start_time"] = str(start_time)
-        if end_time is not None and str(end_time).strip():
-            params["end_time"] = str(end_time)
-        if search is not None and str(search).strip():
-            params["search"] = str(search)
-        if min_size is not None:
-            _validate_query_int("min_size", min_size)
-            params["min_size"] = min_size
-        if max_size is not None:
-            _validate_query_int("max_size", max_size)
-            params["max_size"] = max_size
-        if min_request_time is not None:
-            _validate_query_int("min_request_time", min_request_time)
-            params["min_request_time"] = min_request_time
-        if upstream_addr is not None and str(upstream_addr).strip():
-            params["upstream_addr"] = str(upstream_addr)
-        if upstream_status is not None and str(upstream_status).strip():
-            params["upstream_status"] = str(upstream_status)
-        if block_reason is not None and str(block_reason).strip():
-            _validate_enum("block_reason", block_reason, _BLOCK_REASONS)
-            params["block_reason"] = str(block_reason)
-        if bot_category is not None and str(bot_category).strip():
-            params["bot_category"] = str(bot_category)
-        if exploit_rule is not None and str(exploit_rule).strip():
-            params["exploit_rule"] = str(exploit_rule)
-        if exclude_ips:
-            params["exclude_ips"] = [str(v) for v in exclude_ips]
-        if exclude_user_agents:
-            params["exclude_user_agents"] = [str(v) for v in exclude_user_agents]
-        if exclude_uris:
-            params["exclude_uris"] = [str(v) for v in exclude_uris]
-        if exclude_hosts:
-            params["exclude_hosts"] = [str(v) for v in exclude_hosts]
-        if exclude_countries:
-            params["exclude_countries"] = [str(v) for v in exclude_countries]
+        )
         if sort_by is not None and str(sort_by).strip():
             _validate_enum("sort_by", sort_by, _SORT_BY)
             params["sort_by"] = str(sort_by)
@@ -4699,39 +4804,87 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET aggregated log statistics. Filters: log_type (access|error|modsec|stream; stream in total_logs only), host, client_ip, start_time/end_time (RFC3339 verbatim), proxy_host_id, block_reason, search. block_reason: same enum as npg_get_logs ('blocked'=ANY blocked incl WAF); an unknown value is REJECTED with the accepted list (the API would drop it and return UNFILTERED). No start/end=LAST 24 HOURS. expand lifts cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy log count (npg_get_logs.total saturates). Takes EVERY npg_get_logs filter (see its schema) except paging/sorting: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, severity, rule_id, proxy_host_id, geo_country_code, block_reason, bot_category, exploit_rule, upstream_*, search/start/end (default last 24h), exclude_*. Unknown enums REJECTED. total_logs + top_*; expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,
+    hosts: list[str] | None = None,
     client_ip: str | None = None,
+    client_ips: list[str] | None = None,
+    uri: str | None = None,
+    uris: list[str] | None = None,
+    user_agent: str | None = None,
+    user_agents: list[str] | None = None,
+    status: int | None = None,
+    method: str | None = None,
+    status_classes: list[str] | None = None,
+    status_codes: list[int] | None = None,
+    exclude_status_codes: list[int] | None = None,
+    exclude_status_classes: list[str] | None = None,
+    severity: str | None = None,
+    rule_id: str | None = None,
+    proxy_host_id: str | None = None,
+    geo_country_code: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
-    proxy_host_id: str | None = None,
-    block_reason: str | None = None,
     search: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    min_request_time: int | None = None,
+    upstream_addr: str | None = None,
+    upstream_status: str | None = None,
+    block_reason: str | None = None,
+    bot_category: str | None = None,
+    exploit_rule: str | None = None,
+    exclude_ips: list[str] | None = None,
+    exclude_user_agents: list[str] | None = None,
+    exclude_uris: list[str] | None = None,
+    exclude_hosts: list[str] | None = None,
+    exclude_countries: list[str] | None = None,
     expand: bool = False,
 ) -> dict:
     c = _get_client()
     try:
-        params: dict = {}
-        if log_type is not None:
-            _validate_enum("log_type", log_type, _LOG_TYPES)
-            params["log_type"] = log_type
-        if host is not None and str(host).strip():
-            params["host"] = str(host)
-        if client_ip is not None and str(client_ip).strip():
-            params["client_ip"] = str(client_ip)
-        if start_time is not None and str(start_time).strip():
-            params["start_time"] = str(start_time)
-        if end_time is not None and str(end_time).strip():
-            params["end_time"] = str(end_time)
-        if proxy_host_id is not None and str(proxy_host_id).strip():
-            params["proxy_host_id"] = str(proxy_host_id)
-        if block_reason is not None and str(block_reason).strip():
-            _validate_enum("block_reason", block_reason, _BLOCK_REASONS)
-            params["block_reason"] = str(block_reason)
-        if search is not None and str(search).strip():
-            params["search"] = str(search)
+        # Filters are built by the same helper npg_get_logs uses, so the two
+        # tools cannot drift: upstream documents /logs/stats as accepting
+        # exactly the /logs filter set, pagination and sorting excluded.
+        params = _log_filter_params(
+            log_type=log_type,
+            host=host,
+            hosts=hosts,
+            client_ip=client_ip,
+            client_ips=client_ips,
+            uri=uri,
+            uris=uris,
+            user_agent=user_agent,
+            user_agents=user_agents,
+            status=status,
+            method=method,
+            status_classes=status_classes,
+            status_codes=status_codes,
+            exclude_status_codes=exclude_status_codes,
+            exclude_status_classes=exclude_status_classes,
+            severity=severity,
+            rule_id=rule_id,
+            proxy_host_id=proxy_host_id,
+            geo_country_code=geo_country_code,
+            start_time=start_time,
+            end_time=end_time,
+            search=search,
+            min_size=min_size,
+            max_size=max_size,
+            min_request_time=min_request_time,
+            upstream_addr=upstream_addr,
+            upstream_status=upstream_status,
+            block_reason=block_reason,
+            bot_category=bot_category,
+            exploit_rule=exploit_rule,
+            exclude_ips=exclude_ips,
+            exclude_user_agents=exclude_user_agents,
+            exclude_uris=exclude_uris,
+            exclude_hosts=exclude_hosts,
+            exclude_countries=exclude_countries,
+        )
         data = await _api(c.get, "/api/v1/logs/stats", params=params or None)
         return {"success": True, "data": data}
     except Exception as e:
