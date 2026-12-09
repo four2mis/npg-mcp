@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.23.1] - 2026-12-10
+
+### What changed
+- `npg_get_log_stats`: its `description=` now documents the `log_type` parameter and its full enum (`access|error|modsec|stream`), which the signature has always accepted but the description omitted — an agent could discover the filter on `npg_get_logs` but not on the count tool.
+- Trimmed the now-redundant "Unknown enums rejected." clause so the description stays within the 460-char DESC_LEN cap (460 exactly); `tool-schemas.yaml` regenerated. No signature, tool-count (331) or tier-count (152/282/331) change.
+
+### What's new
+- (none)
+
+### Breaking changes
+- (none)
+
 ## [1.23.0] - 2026-12-08
 
 ### What changed
