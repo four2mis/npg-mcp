@@ -4818,7 +4818,7 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. Unknown enums rejected. total_logs + top_*; expand lifts cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. total_logs + top_*; expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,

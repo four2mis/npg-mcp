@@ -2215,7 +2215,7 @@ npg_update_log_rules:
       required: false
 
 npg_get_log_stats:
-  description: "GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. Unknown enums rejected. total_logs + top_*; expand lifts cap."
+  description: "GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. total_logs + top_*; expand lifts cap."
   parameters:
     - name: log_type
       type: string
