@@ -160,7 +160,8 @@ class TestHealthIsNotAnMCPTool:
         # 325 → 330: NPG v2.74.0 sync — the two per-host maintenance tools and
         # the three shared maintenance-page tools.
         # 330 → 331: npg_bulk_probe_upstreams (fleet-wide reachability probe).
-        assert len(names) == 331
+        # 331 → 332: npg_get_global_defaults_usage (NPG v2.75.0 sync).
+        assert len(names) == 332
 
 
 class TestAccessLogRequestId:

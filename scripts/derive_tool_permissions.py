@@ -128,6 +128,26 @@ MANUAL_OVERRIDES: dict[str, tuple[tuple[str, ...], str]] = {
         "filter hid (hidden_by_scope). Gating it would make the filter "
         "unreportable exactly when the token is most restricted",
     ),
+    # NPG 2.75.0 re-scoped both routes to proxy:write in
+    # middleware/permissions.go, but routes.go still wraps them in
+    # RequireAPIPermission(proxyDelete): a proxy:write-only token gets 403
+    # {"required":"proxy:delete"} while a full token gets 204. Both are needed
+    # until that upstream contradiction is fixed.
+    #   .kanban-upstream-issues/upstream-issue-geo-challenge-delete-scope.md
+    "npg_delete_proxy_host_geo": (
+        ("proxy:write", "proxy:delete"),
+        "2.75.0 re-scoped DELETE /proxy-hosts/:id/geo to proxy:write, but the "
+        "route still enforces proxy:delete for API tokens (403 required:"
+        "proxy:delete), so a caller needs both — see the geo/challenge delete "
+        "scope upstream issue",
+    ),
+    "npg_delete_proxy_host_challenge": (
+        ("proxy:write", "proxy:delete"),
+        "same contradiction as npg_delete_proxy_host_geo: 2.75.0 maps DELETE "
+        "/proxy-hosts/:id/challenge to proxy:write while the handler still "
+        "requires proxy:delete (403 required:proxy:delete), so both are "
+        "recorded — see the geo/challenge delete scope upstream issue",
+    ),
 }
 
 

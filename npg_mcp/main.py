@@ -624,19 +624,15 @@ _HTTP_METHODS = frozenset({
     "TRACE",
 })
 
-# ``GET /logs/stats`` documents that it takes "exactly the same filter
-# parameters as GET /logs, pagination and sorting excluded", but these five are
-# SILENTLY IGNORED there: probed against the running API on the test stack
-# (NPG 2.74.2) the stats endpoint returns the UNFILTERED count while the same
-# filter narrows GET /logs (proxy_host_id/upstream_status/rule_id/severity
-# returned 12 of 12 rows; /logs returned 0/1/0/0). Exposing them on the stats
-# tool would hand agents a confidently wrong number — the one thing the stats
-# tool exists to prevent — so npg_get_log_stats does not offer them (and rejects
-# proxy_host_id, which it used to accept, with an actionable error instead).
-# Re-probe before adding any of them back: a future NPG release may fix this.
-_STATS_IGNORED_FILTERS = frozenset({
-    "proxy_host_id", "rule_id", "severity", "upstream_addr", "upstream_status",
-})
+# ``GET /logs/stats`` takes the ``/logs`` filter set minus pagination and
+# sorting, and since NPG 2.75.0 that includes proxy_host_id, rule_id, severity,
+# upstream_addr and upstream_status (#429). Up to 2.74.2 those five were
+# SILENTLY IGNORED there — probed against the running API, the stats endpoint
+# answered with the UNFILTERED count while the same filter narrowed GET /logs —
+# so this tool rejected them rather than hand an agent a confidently wrong
+# number. Upstream fixed it; probed again on 2.75.0 (baseline 5: severity=crit
+# 2/2 on both endpoints, the other four 0 vs 5), so they are forwarded now.
+# Re-probe before trusting any filter added here later.
 
 # MCP parameter name -> API body field for npg_update_proxy_host's PARTIAL
 # update. Hoisted out of the tool body because npg_bulk_update_proxy_hosts
@@ -961,9 +957,9 @@ def _log_filter_params(
     ``/logs/stats`` takes the ``/logs`` filter set minus pagination/sorting, so
     both tools build their filters here instead of copy-pasting ~35
     ``if x is not None`` blocks: parity is structural, not something two
-    hand-maintained lists can drift out of. The five filters upstream ignores on
-    the stats endpoint are listed in ``_STATS_IGNORED_FILTERS`` and are simply not
-    passed by ``npg_get_log_stats`` (see that tool for the rejection path).
+    hand-maintained lists can drift out of. Every filter below is forwarded by
+    both tools — NPG 2.75.0 applies the severity/rule_id/proxy_host_id/
+    upstream_* set on the stats endpoint too (#429).
 
     Semantics are byte-identical to the pre-refactor ``npg_get_logs`` body:
     blank scalars mean "not set" (the key is omitted), list params stay lists
@@ -3327,11 +3323,13 @@ async def npg_validate_nginx_config() -> dict:
 
 # ── Redirect Hosts ────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_list_redirect_hosts", description="LIST redirect hosts. Optional: page, limit (per_page, API clamps to 1-100, default 20). Paginated responses include metadata. Zero-arg returns the full list. expand=true lifts the result cap.")
-async def npg_list_redirect_hosts(page: int | None = None, limit: int | None = None, expand: bool = False) -> dict:
+@mcp.tool(name="npg_list_redirect_hosts", description="LIST redirect hosts. Optional: page, limit (per_page, API clamps to 1-100, default 20), search (<=255 chars; matches source domains and the target as the list shows it — scheme://domain/path, auto shown as https; % _ \\ literal; control chars or oversize 400). Paginated responses include metadata. Zero-arg returns the full list. expand lifts the cap.")
+async def npg_list_redirect_hosts(page: int | None = None, limit: int | None = None, search: str | None = None, expand: bool = False) -> dict:
     c = _get_client()
     try:
         params = _list_params_per_page(limit=limit, page=page)
+        if search is not None and str(search).strip():
+            params["search"] = str(search)
         data = await _api(c.get, "/api/v1/redirect-hosts", params=params or None)
         return {"success": True, "data": data}
     except Exception as e:
@@ -3763,6 +3761,15 @@ async def npg_update_system_settings(kwargs: dict | None = None, strict: bool = 
     c = _get_client()
     try:
         data = await _api(c.put, "/api/v1/system-settings", kwargs or {})
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_get_global_defaults_usage", description="GET how many proxy hosts each global security default reaches: total_hosts plus inherit/override/disable for waf, geo, bot_filter, rate_limit, cloud_providers, security_headers. Each feature's three numbers add up to total_hosts; every host counts whatever its type or enabled state. fail2ban is not included — a host without its own jail does not follow the global one. NPG 2.75.0+. expand lifts the cap.")
+async def npg_get_global_defaults_usage(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/settings/global-defaults/usage")
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
@@ -4246,7 +4253,7 @@ async def npg_update_proxy_host_geo(host_id: str | int, enabled: bool | None = N
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_delete_proxy_host_geo", description="DELETE geo restriction for a proxy host. REQUIRED: host_id. skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once.")
+@mcp.tool(name="npg_delete_proxy_host_geo", description="DELETE a proxy host's geo restriction, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed). skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once.")
 async def npg_delete_proxy_host_geo(host_id: str | int, skip_reload: bool | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4270,7 +4277,7 @@ async def npg_get_proxy_host_fail2ban(host_id: str | int, expand: bool = False) 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_proxy_host_fail2ban", description="UPDATE fail2ban config (partial — only provided fields change). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail, whether or not it is on; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id.")
+@mcp.tool(name="npg_update_proxy_host_fail2ban", description="UPDATE fail2ban config (partial). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent, negative 400, omit=keep stored — 3600 on first write), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id.")
 async def npg_update_proxy_host_fail2ban(host_id: str | int, enabled: bool | None = None, max_retries: int | None = None, find_time: int | None = None, ban_time: int | None = None, fail_codes: str | None = None, action: Literal["block", "log", "notify"] | None = None, use_global: bool | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4366,7 +4373,7 @@ async def npg_update_proxy_host_challenge(
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_delete_proxy_host_challenge", description="DELETE CAPTCHA/challenge configuration for a proxy host. REQUIRED: host_id.")
+@mcp.tool(name="npg_delete_proxy_host_challenge", description="DELETE a proxy host's CAPTCHA/challenge row, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed).")
 async def npg_delete_proxy_host_challenge(host_id: str | int) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4410,12 +4417,13 @@ async def npg_verify_challenge(
 
 # ── Security (banned IPs, etc.) ───────────────────────────────────────
 
-@mcp.tool(name="npg_list_banned_ips", description="LIST banned IP addresses. Optional: ban_type (server-side, v2.72.9+: all|auto|manual|waf|fail2ban|rate_limit|bot; auto|manual = how the ban was made, the rest follow the reason; other values = 400), filter (global=only host-unattached bans, host=only host-scoped bans), proxy_host_id (UUID — one host's bans). Paging (page/limit, per_page 1-100 default 20, metadata) and zero-arg behaviour: same as npg_list_redirect_hosts. expand=true lifts the result cap.")
+@mcp.tool(name="npg_list_banned_ips", description="LIST banned IP addresses. Optional: ban_type (all|auto|manual|waf|fail2ban|rate_limit|bot; auto|manual = how made, rest = reason; else 400), filter (global=unattached hosts, host=host-scoped), proxy_host_id (UUID), search (<=45 chars, only 0-9 A-F a-f . : /, case-insensitive address/CIDR substring, combines with filters; totals cover the searched list; else 400). Paging as npg_list_redirect_hosts (per_page 1-100, default 20). expand lifts the cap.")
 async def npg_list_banned_ips(
     ban_type: Literal["all", "auto", "manual", "waf", "fail2ban", "rate_limit", "bot"]
     | None = None,
     filter: Literal["global", "host"] | None = None,
     proxy_host_id: str | None = None,
+    search: str | None = None,
     page: int | None = None,
     limit: int | None = None,
     expand: bool = False,
@@ -4429,6 +4437,8 @@ async def npg_list_banned_ips(
             params["type"] = str(ban_type)
         if proxy_host_id is not None and str(proxy_host_id).strip():
             params["proxy_host_id"] = str(proxy_host_id)
+        if search is not None and str(search).strip():
+            params["search"] = str(search)
         data = await _api(c.get, "/api/v1/banned-ips", params=params or None)
         return {"success": True, "data": data}
     except Exception as e:
@@ -4762,7 +4772,7 @@ async def npg_get_log_detail(id: str | int, created_at: str, expand: bool = Fals
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_settings", description="GET log retention settings (retention_days, max_logs_per_type, auto_cleanup_enabled) — the cut-off npg_cleanup_logs uses. Update with npg_update_log_settings. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_log_settings", description="GET log settings: retention_days, cleanup_retention_days (GET only), max_logs_per_type, auto_cleanup_enabled. Since NPG 2.75.0 retention_days is STORED BUT UNUSED — nothing deletes by it. The deletion cut-off is cleanup_retention_days, the Maintenance access_log_retention_days (set via npg_update_system_settings). Update the rest with npg_update_log_settings. expand lifts the cap.")
 async def npg_get_log_settings(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -4771,7 +4781,7 @@ async def npg_get_log_settings(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_log_settings", description="Update log settings. Pass only fields to change in kwargs: retention_days, max_logs_per_type, auto_cleanup_enabled. strict kwargs validation: see npg_update_settings.")
+@mcp.tool(name="npg_update_log_settings", description="Update log settings via kwargs: retention_days, max_logs_per_type, auto_cleanup_enabled. WARNING (2.75.0+): retention_days no longer drives deletion — it is stored but unused; set the real cut-off with npg_update_system_settings(access_log_retention_days=…). Strict kwargs validation: see npg_update_settings.")
 async def npg_update_log_settings(kwargs: dict | None = None, strict: bool = True) -> dict:
     _validate_kwargs("npg_update_log_settings", kwargs, strict)
     c = _get_client()
@@ -4818,7 +4828,7 @@ async def npg_update_log_rules(host_id: str | int, skip_all: bool | None = None,
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. total_logs + top_*; expand lifts cap.")
+@mcp.tool(name="npg_get_log_stats", description="GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; filters are npg_get_logs' full set, incl. severity, rule_id, proxy_host_id, upstream_addr/status (honoured here since NPG 2.75.0) and start/end (default last 24h). access stats skip the internal requests the list hides: /health, /nginx_status, /.well-known/*, empty/localhost host. total_logs + top_*; expand lifts cap.")
 async def npg_get_log_stats(
     log_type: Literal["access", "error", "modsec", "stream"] | None = None,
     host: str | None = None,
@@ -4850,10 +4860,6 @@ async def npg_get_log_stats(
     exclude_uris: list[str] | None = None,
     exclude_hosts: list[str] | None = None,
     exclude_countries: list[str] | None = None,
-    # Declared only to be REJECTED — see the guard below. FastMCP silently drops
-    # an unknown argument (verified: extra args reach the tool as if absent, the
-    # call succeeds and the filter is simply not applied), so leaving these
-    # undeclared would turn a caller's filter into a confidently unfiltered count.
     proxy_host_id: str | None = None,
     rule_id: str | None = None,
     severity: str | None = None,
@@ -4863,28 +4869,8 @@ async def npg_get_log_stats(
 ) -> dict:
     c = _get_client()
     try:
-        rejected = sorted(
-            name
-            for name, value in (
-                ("proxy_host_id", proxy_host_id),
-                ("rule_id", rule_id),
-                ("severity", severity),
-                ("upstream_addr", upstream_addr),
-                ("upstream_status", upstream_status),
-            )
-            if value is not None and str(value).strip()
-        )
-        if rejected:
-            raise ValueError(
-                f"{', '.join(rejected)} not honoured by GET /logs/stats: the NPG "
-                f"API ignores these filters here and answers with the UNFILTERED "
-                f"count (verified on 2.74.2, where the same filters narrow "
-                f"npg_get_logs). Filter by host/hosts (the proxy host's domain "
-                f"names) instead, or count rows from npg_get_logs. Every other "
-                f"/logs filter is supported."
-            )
         # Filters come from the same builder npg_get_logs uses, so the two tools
-        # cannot drift on the filters this endpoint does honour.
+        # cannot drift on the filters this endpoint honours.
         params = _log_filter_params(
             log_type=log_type,
             host=host,
@@ -4901,6 +4887,9 @@ async def npg_get_log_stats(
             status_codes=status_codes,
             exclude_status_codes=exclude_status_codes,
             exclude_status_classes=exclude_status_classes,
+            severity=severity,
+            rule_id=rule_id,
+            proxy_host_id=proxy_host_id,
             geo_country_code=geo_country_code,
             start_time=start_time,
             end_time=end_time,
@@ -4908,6 +4897,8 @@ async def npg_get_log_stats(
             min_size=min_size,
             max_size=max_size,
             min_request_time=min_request_time,
+            upstream_addr=upstream_addr,
+            upstream_status=upstream_status,
             block_reason=block_reason,
             bot_category=bot_category,
             exploit_rule=exploit_rule,
@@ -5230,12 +5221,17 @@ async def npg_test_notification_channel(channel_id: str | int) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_notification_deliveries", description="Get delivery history for a notification channel. REQUIRED: channel_id. expand=true lifts the result cap.")
-async def npg_get_notification_deliveries(channel_id: str | int, expand: bool = False) -> dict:
+@mcp.tool(name="npg_get_notification_deliveries", description="GET delivery history for a notification channel — one page, newest first: {data,total,page,per_page,total_pages}. REQUIRED: channel_id. Optional page (default 1; >1000000 = 400) and per_page (default 50, clamps to 100). Without paging you get the 50 most recent rows as before. Needs settings:read. expand lifts the cap.")
+async def npg_get_notification_deliveries(channel_id: str | int, page: int | None = None, per_page: int | None = None, expand: bool = False) -> dict:
     try:
         _validate_id("channel_id", channel_id)
         c = _get_client()
-        data = await _api(c.get, f"/api/v1/notification-channels/{_id_path(channel_id)}/deliveries")
+        params = _list_params_per_page(limit=per_page, page=page)
+        data = await _api(
+            c.get,
+            f"/api/v1/notification-channels/{_id_path(channel_id)}/deliveries",
+            params=params or None,
+        )
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
@@ -6208,7 +6204,7 @@ async def npg_get_global_waf(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_global_waf", description="UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. NOTE: per-host WAF changes require npg_sync_proxy_hosts; WAF changes take effect after a proxy container restart.")
+@mcp.tool(name="npg_update_global_waf", description="UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. Since 2.75.0 it applies on save: inheriting hosts' modsec/host_*.conf is regenerated and nginx reloads — no proxy container restart. Per-host WAF changes still need npg_sync_proxy_hosts.")
 async def npg_update_global_waf(enabled: bool | None = None, mode: str | None = None, paranoia_level: int | None = None, anomaly_threshold: int | None = None) -> dict:
     c = _get_client()
     try:
@@ -6929,7 +6925,7 @@ async def npg_post_log(log_type: str = "access", timestamp: str | None = None, h
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_cleanup_logs", description="Delete nginx access logs older than the configured retention period.")
+@mcp.tool(name="npg_cleanup_logs", description="Delete old logs NOW — exactly what the daily retention job would delete, via the same function: access, WAF and error logs (one table) older than Maintenance's access_log_retention_days (= cleanup_retention_days in npg_get_log_settings). Returns {deleted: partitions+chunks dropped (not rows), retention_days: the retention used, message}. A retention below 1 deletes nothing. Change it with npg_update_system_settings.")
 async def npg_cleanup_logs() -> dict:
     c = _get_client()
     try:

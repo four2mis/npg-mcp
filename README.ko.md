@@ -207,7 +207,7 @@ stdio에서는 `MCP_API_TOKEN`이 적용되지 않습니다 — 접근 제어는
 
 ## 도구 참조(Tools Reference)
 
-이 서버는 **331개의 MCP 도구**를 29개 카테고리에 걸쳐 노출합니다. 전체 도구 이름, 설명, 입력 매개변수 스키마는 [`tool-schemas.yaml`](tool-schemas.yaml)에 있습니다.
+이 서버는 **332개의 MCP 도구**를 29개 카테고리에 걸쳐 노출합니다. 전체 도구 이름, 설명, 입력 매개변수 스키마는 [`tool-schemas.yaml`](tool-schemas.yaml)에 있습니다.
 
 | 카테고리 | 도구 |
 |----------|-------|
@@ -220,7 +220,7 @@ stdio에서는 `MCP_API_TOKEN`이 적용되지 않습니다 — 접근 제어는
 | **필터 구독(Filter Subscriptions)** | 15개 |
 | **클라우드 제공자(Cloud Providers)** | 13개 |
 | **URI 차단(URI Block)** | 7개 |
-| **설정(Settings)** | 19개 |
+| **설정(Settings)** | 20개 |
 | **백업(Backups)** | 8개 |
 | **API 토큰(API Tokens)** | 8개 |
 | **사용자(Users)** | 9개 |
@@ -344,7 +344,7 @@ stdio에서는 `MCP_API_TOKEN`이 적용되지 않습니다 — 접근 제어는
 
 ```
 npg_mcp/
-  main.py       # 331개의 모든 MCP 도구
+  main.py       # 332개의 모든 MCP 도구
   client.py     # API 토큰 인증을 갖춘 HTTP 클라이언트 래퍼
   toolsets.py   # 도구 수준(NPG_TOOL_LEVEL: read/standard/full) + MCP ToolAnnotations
   resultcap.py  # 공용 결과 상한(NPG_MAX_RESULT_CHARS) + `expand` 예외 경로
@@ -354,7 +354,7 @@ npg_mcp/
 Dockerfile      # Multi-stage Docker 빌드
 docker-compose.yml
 pyproject.toml  # 의존성: mcp>=1.29.0,<2.0.0, httpx>=0.27.0
-tool-schemas.yaml  # 331개 도구의 전체 입력 매개변수 스키마
+tool-schemas.yaml  # 332개 도구의 전체 입력 매개변수 스키마
 ```
 
 ## 개발 및 테스트

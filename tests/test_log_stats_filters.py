@@ -16,6 +16,9 @@ Both tools now build their filters in ``_log_filter_params``; these tests pin
   after the refactor, so its request stays byte-identical;
 * that the newly exposed stats params go through the same local enum guards
   (a typo must fail with the accepted values, never reach the API);
+* that the five filters /logs/stats IGNORED up to NPG 2.74.2 (severity,
+  rule_id, proxy_host_id, upstream_addr, upstream_status) are now forwarded
+  rather than rejected — 2.75.0 applies them (#429);
 * that paging/sorting params stay absent from the stats signature (they are a
   silent no-op upstream, so exposing them would be a lie).
 
@@ -34,14 +37,13 @@ import npg_mcp.main as main_mod
 from npg_mcp.main import (
     _BLOCK_REASONS,
     _HTTP_METHODS,
-    _STATS_IGNORED_FILTERS,
     _STATUS_CLASSES,
 )
 
-# Filters the stats endpoint IGNORES upstream (probed: it answers with the
-# UNFILTERED count while the same filter narrows /logs). They must not be
-# forwarded, and the four that never existed there must not be exposed at all.
-STATS_UNSUPPORTED = {
+# Filters NPG UP TO 2.74.2 silently ignored on /logs/stats (it answered with the
+# UNFILTERED count while the same filter narrowed /logs). 2.75.0 applies them
+# (#429), so they are ordinary filters now — forwarded, never rejected.
+STATS_FORMERLY_IGNORED = {
     "proxy_host_id", "rule_id", "severity", "upstream_addr", "upstream_status",
 }
 
@@ -124,9 +126,7 @@ _SHARED_FILTER_CASES = [
 ]
 
 
-_STATS_CASES = [
-    case for case in _SHARED_FILTER_CASES if not (set(case[0]) & STATS_UNSUPPORTED)
-]
+_STATS_CASES = _SHARED_FILTER_CASES
 
 
 class TestStatsFilterForwarding:
@@ -222,21 +222,30 @@ class TestStatsSignature:
         assert shared <= logs_params
         assert shared <= stats_params
         assert shared <= set(main_mod._log_filter_params.__code__.co_varnames)
-        # The five filters /logs/stats ignores are declared only so a caller gets
-        # the rejection envelope (FastMCP would otherwise DROP the argument and
-        # answer with an unfiltered count).
-        assert stats_params == shared | set(_STATS_IGNORED_FILTERS) | {"expand"}
+        # /logs/stats honours the same filter set as /logs since NPG 2.75.0
+        # (#429), so the five it used to ignore are ordinary filters now.
+        assert stats_params == shared | STATS_FORMERLY_IGNORED | {"expand"}
 
-    def test_ignored_filters_are_declared_but_rejected(self, recording):
-        """Undeclared is worse than rejected: FastMCP drops unknown arguments."""
-        stats_params = set(inspect.signature(main_mod.npg_get_log_stats).parameters)
-        assert set(_STATS_IGNORED_FILTERS) <= stats_params
-        assert STATS_UNSUPPORTED == set(_STATS_IGNORED_FILTERS)
-        for name in _STATS_IGNORED_FILTERS:
-            result = _stats(**{name: "x"})
-            assert result["success"] is False, (name, result)
-            assert name in result["error"], (name, result["error"])
-        assert recording.calls == []
+    def test_formerly_ignored_filters_are_forwarded(self, recording):
+        """/logs/stats APPLIES these since NPG 2.75.0 (#429).
+
+        The prior guard rejected them because a 2.74.2 call answered with the
+        UNFILTERED count. Rejecting them now would deny an agent a correct
+        filtered count, so this pins the forwarding instead.
+        """
+        for name, value in (
+            ("proxy_host_id", "2b0f6f2e-0000-4000-8000-000000000001"),
+            ("rule_id", "942100"),
+            ("severity", "crit"),
+            ("upstream_addr", "10.0.0.5:8080"),
+            ("upstream_status", "502"),
+        ):
+            recording.calls.clear()
+            result = _stats(**{name: value})
+            assert result["success"] is True, (name, result)
+            path, params = _call(recording)
+            assert path == "/api/v1/logs/stats"
+            assert params == {name: value}, name
 
     def test_stats_has_no_paging_or_sorting_params(self):
         # /logs/stats ignores them upstream — exposing them would silently lie
@@ -277,28 +286,24 @@ class TestStatsValidation:
         assert "hint" in result
         assert recording.calls == [], "a rejected call must never reach the API"
 
-    def test_proxy_host_id_is_rejected_not_silently_unfiltered(self, recording):
-        # /logs/stats ignores proxy_host_id upstream: forwarding it would answer
-        # with the UNFILTERED count, so the tool refuses and points at host(s).
-        result = _stats(proxy_host_id="2b0f6f2e-0000-4000-8000-000000000001")
-        assert result["success"] is False, result
-        error = result["error"]
-        assert "proxy_host_id" in error
-        assert "host" in error and "npg_get_logs" in error
-        assert "hint" in result
-        assert recording.calls == []
+    def test_former_rejection_guard_is_gone(self, recording):
+        """The 2.74.2 "not honoured by GET /logs/stats → UNFILTERED count" guard."""
+        for name in STATS_FORMERLY_IGNORED:
+            recording.calls.clear()
+            result = _stats(**{name: "x"})
+            assert "not honoured by GET /logs/stats" not in str(
+                result.get("error", "")
+            ), (name, result)
 
-    @pytest.mark.parametrize(
-        "name,value", [("rule_id", "942100"), ("severity", "error"),
-                       ("upstream_addr", "10.0.0.5:8080"), ("upstream_status", "502")],
-    )
-    def test_other_ignored_filters_rejected(self, recording, name, value):
-        result = _stats(**{name: value})
-        assert result["success"] is False, (name, result)
-        assert name in result["error"], (name, result["error"])
-        assert "UNFILTERED" in result["error"], result["error"]
-        assert "hint" in result
-        assert recording.calls == []
+    def test_formerly_ignored_filters_combine(self, recording):
+        result = _stats(log_type="modsec", severity="crit", rule_id="942100")
+        assert result["success"] is True, result
+        _, params = _call(recording)
+        assert params == {
+            "log_type": "modsec",
+            "severity": "crit",
+            "rule_id": "942100",
+        }
 
     def test_blank_proxy_host_id_stays_not_set(self, recording):
         result = _stats(proxy_host_id="  ", severity="", upstream_status=" ")
@@ -316,8 +321,6 @@ class TestStatsValidation:
         for value in sorted(_HTTP_METHODS):
             recording.calls.clear()
             assert _stats(method=value.lower())["success"] is True, value
-        # severity stays a npg_get_logs-only filter: /logs/stats ignores it, so
-        # this tool declares it only to reject it (see the ignored-filter test).
-        stats_sig = inspect.signature(main_mod.npg_get_log_stats).parameters
-        assert "severity" in stats_sig and "severity" in _STATS_IGNORED_FILTERS
-        assert _stats(severity="error")["success"] is False
+        # severity is an ordinary shared filter since NPG 2.75.0 (#429).
+        recording.calls.clear()
+        assert _stats(severity="error")["success"] is True

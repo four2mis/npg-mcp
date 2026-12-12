@@ -668,17 +668,23 @@ class TestGetLogStats:
             )
         ]
 
-    def test_proxy_host_id_rejected_not_forwarded(self, recording):
-        # /logs/stats IGNORES proxy_host_id upstream (it answers with the
-        # UNFILTERED count), so the tool refuses instead of forwarding it.
+    def test_proxy_host_id_is_forwarded(self, recording):
+        # /logs/stats APPLIES proxy_host_id since NPG 2.75.0 (#429) — it used to
+        # answer with the UNFILTERED count, which is why this tool once rejected
+        # it. Forwarding now is what keeps the count honest.
         result = _run(
             main_mod.npg_get_log_stats(
                 proxy_host_id="123e4567-e89b-12d3-a456-426614174000"
             )
         )
-        assert result["success"] is False
-        assert "proxy_host_id" in result["error"]
-        assert recording.calls == []
+        assert result["success"] is True, result
+        assert recording.calls == [
+            (
+                "GET",
+                "/api/v1/logs/stats",
+                {"proxy_host_id": "123e4567-e89b-12d3-a456-426614174000"},
+            )
+        ]
 
     def test_blank_strings_not_sent(self, recording):
         _run(main_mod.npg_get_log_stats(host="  ", search=""))

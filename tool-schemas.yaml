@@ -751,13 +751,16 @@ npg_validate_nginx_config:
   parameters: []
 
 npg_list_redirect_hosts:
-  description: "LIST redirect hosts. Optional: page, limit (per_page, API clamps to 1-100, default 20). Paginated responses include metadata. Zero-arg returns the full list. expand=true lifts the result cap."
+  description: "LIST redirect hosts. Optional: page, limit (per_page, API clamps to 1-100, default 20), search (<=255 chars; matches source domains and the target as the list shows it — scheme://domain/path, auto shown as https; % _ \\ literal; control chars or oversize 400). Paginated responses include metadata. Zero-arg returns the full list. expand lifts the cap."
   parameters:
     - name: page
       type: integer
       required: false
     - name: limit
       type: integer
+      required: false
+    - name: search
+      type: string
       required: false
     - name: expand
       type: boolean
@@ -1164,6 +1167,14 @@ npg_update_system_settings:
       type: boolean
       required: false
       default: true
+
+npg_get_global_defaults_usage:
+  description: "GET how many proxy hosts each global security default reaches: total_hosts plus inherit/override/disable for waf, geo, bot_filter, rate_limit, cloud_providers, security_headers. Each feature's three numbers add up to total_hosts; every host counts whatever its type or enabled state. fail2ban is not included — a host without its own jail does not follow the global one. NPG 2.75.0+. expand lifts the cap."
+  parameters:
+    - name: expand
+      type: boolean
+      required: false
+      default: false
 
 npg_confirm_trusted_dns:
   description: "Re-allow a needs_review domain entry in the global trusted list (system-settings global_trusted_hostnames). REQUIRED: hostname, expected_addresses (observed IPs), expected_canonical_name (observed CNAME target; no CNAME = own target). Re-looks up (<=3s), publishes only if still matching. 400 not_in_list/not_in_review; 403 lacks write permission on another list using the domain; 409 lookup_unavailable/observation_changed/nginx_reload_rejected."
@@ -1653,7 +1664,7 @@ npg_update_proxy_host_geo:
       required: false
 
 npg_delete_proxy_host_geo:
-  description: "DELETE geo restriction for a proxy host. REQUIRED: host_id. skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once."
+  description: "DELETE a proxy host's geo restriction, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed). skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once."
   parameters:
     - name: host_id
       type: integer | string
@@ -1674,7 +1685,7 @@ npg_get_proxy_host_fail2ban:
       default: false
 
 npg_update_proxy_host_fail2ban:
-  description: "UPDATE fail2ban config (partial — only provided fields change). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail, whether or not it is on; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id."
+  description: "UPDATE fail2ban config (partial). Body: enabled, use_global (true=take max_retries/find_time/ban_time from the global jail; omit=keep stored; fail_codes/action stay the host's own), max_retries, find_time (sec), ban_time (sec, 0=permanent, negative 400, omit=keep stored — 3600 on first write), fail_codes (e.g. \"403\" — 401 is a normal auth step, counting it bans real clients), action (block|log|notify; invalid values/codes 400). REQUIRED: host_id."
   parameters:
     - name: host_id
       type: integer | string
@@ -1774,7 +1785,7 @@ npg_update_proxy_host_challenge:
       required: false
 
 npg_delete_proxy_host_challenge:
-  description: "DELETE CAPTCHA/challenge configuration for a proxy host. REQUIRED: host_id."
+  description: "DELETE a proxy host's CAPTCHA/challenge row, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed)."
   parameters:
     - name: host_id
       type: integer | string
@@ -1794,7 +1805,7 @@ npg_verify_challenge:
       required: false
 
 npg_list_banned_ips:
-  description: "LIST banned IP addresses. Optional: ban_type (server-side, v2.72.9+: all|auto|manual|waf|fail2ban|rate_limit|bot; auto|manual = how the ban was made, the rest follow the reason; other values = 400), filter (global=only host-unattached bans, host=only host-scoped bans), proxy_host_id (UUID — one host's bans). Paging (page/limit, per_page 1-100 default 20, metadata) and zero-arg behaviour: same as npg_list_redirect_hosts. expand=true lifts the result cap."
+  description: "LIST banned IP addresses. Optional: ban_type (all|auto|manual|waf|fail2ban|rate_limit|bot; auto|manual = how made, rest = reason; else 400), filter (global=unattached hosts, host=host-scoped), proxy_host_id (UUID), search (<=45 chars, only 0-9 A-F a-f . : /, case-insensitive address/CIDR substring, combines with filters; totals cover the searched list; else 400). Paging as npg_list_redirect_hosts (per_page 1-100, default 20). expand lifts the cap."
   parameters:
     - name: ban_type
       type: string
@@ -1803,6 +1814,9 @@ npg_list_banned_ips:
       type: string
       required: false
     - name: proxy_host_id
+      type: string
+      required: false
+    - name: search
       type: string
       required: false
     - name: page
@@ -2158,7 +2172,7 @@ npg_get_log_detail:
       default: false
 
 npg_get_log_settings:
-  description: "GET log retention settings (retention_days, max_logs_per_type, auto_cleanup_enabled) — the cut-off npg_cleanup_logs uses. Update with npg_update_log_settings. expand=true lifts the result cap."
+  description: "GET log settings: retention_days, cleanup_retention_days (GET only), max_logs_per_type, auto_cleanup_enabled. Since NPG 2.75.0 retention_days is STORED BUT UNUSED — nothing deletes by it. The deletion cut-off is cleanup_retention_days, the Maintenance access_log_retention_days (set via npg_update_system_settings). Update the rest with npg_update_log_settings. expand lifts the cap."
   parameters:
     - name: expand
       type: boolean
@@ -2166,7 +2180,7 @@ npg_get_log_settings:
       default: false
 
 npg_update_log_settings:
-  description: "Update log settings. Pass only fields to change in kwargs: retention_days, max_logs_per_type, auto_cleanup_enabled. strict kwargs validation: see npg_update_settings."
+  description: "Update log settings via kwargs: retention_days, max_logs_per_type, auto_cleanup_enabled. WARNING (2.75.0+): retention_days no longer drives deletion — it is stored but unused; set the real cut-off with npg_update_system_settings(access_log_retention_days=…). Strict kwargs validation: see npg_update_settings."
   parameters:
     - name: kwargs
       type: object
@@ -2215,7 +2229,7 @@ npg_update_log_rules:
       required: false
 
 npg_get_log_stats:
-  description: "GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; Filters: host(s), client_ip(s), uri(s), user_agent(s), method, status/status_codes/status_classes, geo_country_code, block_reason, bot_category, exploit_rule, size/time bounds, search, start/end (default last 24h), exclude_*. proxy_host_id/rule_id/severity/upstream_* rejected: ignored here → UNFILTERED count. total_logs + top_*; expand lifts cap."
+  description: "GET log stats — the ONLY trustworthy count (npg_get_logs.total saturates). log_type access|error|modsec|stream; filters are npg_get_logs' full set, incl. severity, rule_id, proxy_host_id, upstream_addr/status (honoured here since NPG 2.75.0) and start/end (default last 24h). access stats skip the internal requests the list hides: /health, /nginx_status, /.well-known/*, empty/localhost host. total_logs + top_*; expand lifts cap."
   parameters:
     - name: log_type
       type: string
@@ -2307,14 +2321,7 @@ npg_get_log_stats:
     - name: exclude_countries
       type: array<string>
       required: false
-    - name: # Declared only to be REJECTED — see the guard below. FastMCP silently drops
-    # an unknown argument (verified
-      type: extra args reach the tool as if absent, the
-    # call succeeds and the filter is simply not applied)
-      required: true
-    - name: so leaving these
-    # undeclared would turn a caller's filter into a confidently unfiltered count.
-    proxy_host_id
+    - name: proxy_host_id
       type: string
       required: false
     - name: rule_id
@@ -2622,11 +2629,17 @@ npg_test_notification_channel:
       required: true
 
 npg_get_notification_deliveries:
-  description: "Get delivery history for a notification channel. REQUIRED: channel_id. expand=true lifts the result cap."
+  description: "GET delivery history for a notification channel — one page, newest first: {data,total,page,per_page,total_pages}. REQUIRED: channel_id. Optional page (default 1; >1000000 = 400) and per_page (default 50, clamps to 100). Without paging you get the 50 most recent rows as before. Needs settings:read. expand lifts the cap."
   parameters:
     - name: channel_id
       type: integer | string
       required: true
+    - name: page
+      type: integer
+      required: false
+    - name: per_page
+      type: integer
+      required: false
     - name: expand
       type: boolean
       required: false
@@ -3524,7 +3537,7 @@ npg_get_global_waf:
       default: false
 
 npg_update_global_waf:
-  description: "UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. NOTE: per-host WAF changes require npg_sync_proxy_hosts; WAF changes take effect after a proxy container restart."
+  description: "UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. Since 2.75.0 it applies on save: inheriting hosts' modsec/host_*.conf is regenerated and nginx reloads — no proxy container restart. Per-host WAF changes still need npg_sync_proxy_hosts."
   parameters:
     - name: enabled
       type: boolean
@@ -4208,7 +4221,7 @@ npg_post_log:
       required: false
 
 npg_cleanup_logs:
-  description: "Delete nginx access logs older than the configured retention period."
+  description: "Delete old logs NOW — exactly what the daily retention job would delete, via the same function: access, WAF and error logs (one table) older than Maintenance's access_log_retention_days (= cleanup_retention_days in npg_get_log_settings). Returns {deleted: partitions+chunks dropped (not rows), retention_days: the retention used, message}. A retention below 1 deletes nothing. Change it with npg_update_system_settings."
   parameters: []
 
 npg_get_log_autocomplete_hosts:
