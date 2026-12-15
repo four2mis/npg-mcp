@@ -35,6 +35,7 @@ AGENTS.md
 .kanban-state.json.bak-*
 .kanban-upstream-issues/
 .kanban-feature-plans/
+.kanban-svrforum-drafts/
 .kanban-pipeline.lock
 # Kanban scratch space
 .kanban-tmp/
