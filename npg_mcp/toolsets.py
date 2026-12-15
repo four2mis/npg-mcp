@@ -33,9 +33,12 @@ and for the hundreds of descriptions that cross-reference tool names.
 
 The mirror-image gap is a tool whose body is pure GET but whose name falls
 outside the convention — every ``npg_bulk_*`` tool does, because the verb
-carries no prefix information there. ``_READ_TIER_ALLOWLIST`` admits the two
-that only read (``npg_bulk_get_proxy_host_full``, ``npg_bulk_export_proxy_hosts``)
-so a monitoring agent can make ONE fleet call instead of N per-host calls.
+carries no prefix information there. ``_READ_TIER_ALLOWLIST`` admits the five
+that only read (``npg_bulk_get_proxy_host_full``, ``npg_bulk_export_proxy_hosts``,
+``npg_export_proxy_host``, ``npg_match_filter_subscriptions``,
+``npg_system_self_check``) so a monitoring agent can make ONE fleet call
+instead of N per-host calls, export a single host, trace which subscription
+blocked a client, and run the one-shot self-check.
 Membership is re-proved by a test that asserts each entry's AST-derived verbs
 are exactly ``{"get"}``, so a body that grows a write fails CI rather than
 silently widening a tier that promises not to mutate.
@@ -126,6 +129,17 @@ _READ_TIER_ALLOWLIST: frozenset[str] = frozenset(
         "npg_bulk_get_proxy_host_full",
         # GETs each host's sections to build the export bundle; never writes.
         "npg_bulk_export_proxy_hosts",
+        # Single-host twin of the bulk export: composes the same 11 section
+        # GETs as npg_get_proxy_host_full via _build_export_bundle; never
+        # touches the source host.
+        "npg_export_proxy_host",
+        # GET /filter-subscriptions/match only; read-only IP / user-agent
+        # lookup ("which subscription blocked this client").
+        "npg_match_filter_subscriptions",
+        # GET /test/system/self-check (DB check + `nginx -t` in the proxy
+        # container + backup-dir check). Issues only GET and never reloads
+        # nginx; the upstream config test is a read-only validation.
+        "npg_system_self_check",
     }
 )
 

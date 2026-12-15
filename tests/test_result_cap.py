@@ -292,7 +292,10 @@ class TestInstrumentation:
         # 148 → 152: pure-GET bulk reads admitted by _READ_TIER_ALLOWLIST, plus
         # the two maintenance GETs added with NPG 2.74.0.
         # 152 → 153 / 331 → 332: npg_get_global_defaults_usage (NPG 2.75.0).
-        assert len(toolsets.tier_allowed(names, "read")) == 153
+        # 153 → 156: three pure-GET tools admitted via _READ_TIER_ALLOWLIST
+        # (npg_export_proxy_host, npg_match_filter_subscriptions,
+        # npg_system_self_check).
+        assert len(toolsets.tier_allowed(names, "read")) == 156
         assert len(toolsets.tier_allowed(names, "standard")) == 283
         assert len(toolsets.tier_allowed(names, "full")) == 332
 

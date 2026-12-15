@@ -4,8 +4,8 @@ Verifies, without any network access:
 * ip-only / user_agent-only / both-params calls forward values verbatim as
   GET query params to /api/v1/filter-subscriptions/match,
 * calling with neither param surfaces a client-side error (success: False),
-* the tool is registered (297 tools total) and does NOT join the read tier
-  (it does not match ^npg_(get|list|view|download|check|detect)).
+* the tool is registered and JOINS the read tier via _READ_TIER_ALLOWLIST
+  (it is pure GET but does not match ^npg_(get|list|view|download|check|detect)).
 
 Monkeypatches npg_mcp.main._get_client with a recording fake so the tool's
 real code path runs end to end.
@@ -100,12 +100,14 @@ def test_invalid_ip_passthrough_and_upstream_error(monkeypatch):
     assert "HTTP 400" in result["error"]
 
 
-def test_tool_registered_and_not_in_read_tier():
+def test_tool_registered_and_in_read_tier():
+    # Pure GET, so admitted to the read tier via _READ_TIER_ALLOWLIST (it does
+    # not match ^npg_(get|list|view|download|check|detect)).
     names = set(main_mod.toolsets._discover_tool_names())
     assert "npg_match_filter_subscriptions" in names
     assert (
         "npg_match_filter_subscriptions"
-        not in main_mod.toolsets.tier_allowed(names, "read")
+        in main_mod.toolsets.tier_allowed(names, "read")
     )
     assert (
         "npg_match_filter_subscriptions"
