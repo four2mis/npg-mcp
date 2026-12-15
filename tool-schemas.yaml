@@ -2007,7 +2007,7 @@ npg_get_waf_host_config:
       default: false
 
 npg_disable_waf_rule:
-  description: "Disable a WAF rule for a specific proxy host. REQUIRED: host_id, rule_id."
+  description: "Disable a WAF rule for one proxy host, optionally scoped. REQUIRED: host_id, rule_id from npg_list_waf_rules. Optional scope_type=host|uri|param + scope_value (uri = path prefix starting /, param = request argument name) skips the rule only in that scope; reason/rule_category/rule_description are stored on the exclusion. Omit scope for a host-wide disable. Verify with npg_get_waf_host_config."
   parameters:
     - name: host_id
       type: integer | string
@@ -2015,9 +2015,24 @@ npg_disable_waf_rule:
     - name: rule_id
       type: integer | string
       required: true
+    - name: scope_type
+      type: string
+      required: false
+    - name: scope_value
+      type: string
+      required: false
+    - name: reason
+      type: string
+      required: false
+    - name: rule_category
+      type: string
+      required: false
+    - name: rule_description
+      type: string
+      required: false
 
 npg_enable_waf_rule:
-  description: "RE-ENABLE a per-host WAF rule disabled with npg_disable_waf_rule (DELETE /waf/hosts/{host_id}/rules/{rule_id}/disable). REQUIRED: host_id, rule_id from npg_list_waf_rules. Enabling a never-disabled rule returns upstream HTTP 500 — check npg_get_waf_host_config first."
+  description: "RE-ENABLE a per-host WAF rule disabled with npg_disable_waf_rule (DELETE /waf/hosts/{host_id}/rules/{rule_id}/disable). REQUIRED: host_id, rule_id from npg_list_waf_rules. Optional scope_type=host|uri|param + scope_value remove ONLY that exclusion; omit them to remove every exclusion of the rule. Enabling a never-disabled rule returns upstream HTTP 500 — check npg_get_waf_host_config first."
   parameters:
     - name: host_id
       type: integer | string
@@ -2025,6 +2040,12 @@ npg_enable_waf_rule:
     - name: rule_id
       type: integer | string
       required: true
+    - name: scope_type
+      type: string
+      required: false
+    - name: scope_value
+      type: string
+      required: false
 
 npg_get_logs:
   description: "GET logs. log_type=access|error|modsec|stream; sort_by any enum column (timestamp needs as_of); sort_order asc|desc; limit<=200/offset, cursor=default sort. block_reason='blocked'(any)|none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; other filters: see schema. Unknown enum/verb/status is REJECTED with accepted values (the API drops it → UNFILTERED). expand lifts cap."
@@ -3995,7 +4016,7 @@ npg_get_exploit_rules_for_host:
       default: false
 
 npg_exclude_exploit_rule_from_host:
-  description: "Exclude an exploit rule on ONE proxy host (stop it blocking there). REQUIRED: host_id, rule_id."
+  description: "Exclude an exploit rule on ONE proxy host (stop it blocking there). REQUIRED: host_id, rule_id. Optional uri_pattern scopes the exclusion to a URI regex (only for rules whose pattern_type is query_string/request_uri; blank = rule-wide) and reason stores a free-text note. Verify with npg_get_exploit_rules_for_host."
   parameters:
     - name: host_id
       type: integer | string
@@ -4003,9 +4024,15 @@ npg_exclude_exploit_rule_from_host:
     - name: rule_id
       type: integer | string
       required: true
+    - name: uri_pattern
+      type: string
+      required: false
+    - name: reason
+      type: string
+      required: false
 
 npg_remove_exploit_rule_exclusion_from_host:
-  description: "Remove a host exclusion for an exploit rule (re-enable the rule for that host). REQUIRED: host_id, rule_id."
+  description: "Remove a host exclusion for an exploit rule (re-enable the rule for that host). REQUIRED: host_id, rule_id. Optional uri_pattern removes ONLY that URI-scoped exclusion; omit it to remove the rule-wide one."
   parameters:
     - name: host_id
       type: integer | string
@@ -4013,20 +4040,32 @@ npg_remove_exploit_rule_exclusion_from_host:
     - name: rule_id
       type: integer | string
       required: true
+    - name: uri_pattern
+      type: string
+      required: false
 
 npg_global_exclude_exploit_rule:
-  description: "Exclude an exploit rule on EVERY host (stop it blocking anywhere). REQUIRED: rule_id."
+  description: "Exclude an exploit rule on EVERY host (stop it blocking anywhere). REQUIRED: rule_id. Optional uri_pattern scopes the exclusion to a URI regex (only for rules whose pattern_type is query_string/request_uri; blank = rule-wide) and reason stores a free-text note. Verify with npg_list_exploit_rules."
   parameters:
     - name: rule_id
       type: integer | string
       required: true
+    - name: uri_pattern
+      type: string
+      required: false
+    - name: reason
+      type: string
+      required: false
 
 npg_remove_exploit_rule_global_exclusion:
-  description: "Remove a global exclusion for an exploit rule (re-enable the rule everywhere). REQUIRED: rule_id."
+  description: "Remove a global exclusion for an exploit rule (re-enable the rule everywhere). REQUIRED: rule_id. Optional uri_pattern removes ONLY that URI-scoped exclusion; omit it to remove the rule-wide one."
   parameters:
     - name: rule_id
       type: integer | string
       required: true
+    - name: uri_pattern
+      type: string
+      required: false
 
 npg_delete_certificate_errors:
   description: "DESTRUCTIVE: DELETE every certificate currently in error status in one call (no per-cert confirmation). Enumerate what will go first via npg_list_certificates(status='error')."

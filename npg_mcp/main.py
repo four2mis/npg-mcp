@@ -819,6 +819,77 @@ def _validate_enum(
         )
 
 
+# Scope of a per-host WAF rule exclusion (upstream 2.75.0 swagger,
+# CreateWAFRuleExclusion.scope_type): ``host`` switches the rule off for the
+# whole host, ``uri`` only under a path prefix, ``param`` only for one request
+# argument. Stays ``str | None`` in the tool signatures (never ``Literal``) so
+# an omitted/blank value keeps the request byte-identical to the unscoped call
+# and a bad value lands in the standard {"success": False, "error", "hint"}
+# envelope instead of an opaque transport-level validation error.
+_WAF_EXCLUSION_SCOPES = frozenset({"host", "uri", "param"})
+
+
+def _normalize_waf_exclusion_scope(
+    scope_type: str | None, scope_value: str | None
+) -> tuple[str | None, str | None]:
+    """Validate and normalize a WAF exclusion (scope_type, scope_value) pair.
+
+    Returns ``(None, None)`` when neither is given (the caller then sends NO
+    body/params — the pre-existing host-wide call). Raises ValueError for the
+    combinations upstream rejects or would silently ignore: an unknown
+    scope_type, a scope_value without a scope_type, a non-empty scope_value
+    on the ``host`` scope, a missing scope_value for ``uri``/``param``, or a
+    ``uri`` value that does not start with ``/``.
+    """
+    stype = str(scope_type).strip() if scope_type is not None else ""
+    svalue = str(scope_value).strip() if scope_value is not None else ""
+    if not stype:
+        if svalue:
+            raise ValueError(
+                "scope_value requires scope_type ('host', 'uri' or 'param')"
+            )
+        return None, None
+    if stype not in _WAF_EXCLUSION_SCOPES:
+        raise ValueError(
+            f"invalid scope_type {scope_type!r}: expected one of "
+            f"{', '.join(sorted(_WAF_EXCLUSION_SCOPES))}"
+        )
+    if stype == "host":
+        if svalue:
+            raise ValueError(
+                "scope_type='host' takes no scope_value (it disables the rule "
+                "for the whole host) — omit scope_value"
+            )
+        return "host", None
+    if not svalue:
+        what = "a path prefix starting with /" if stype == "uri" else "a request argument name"
+        raise ValueError(
+            f"scope_type={stype!r} requires a non-empty scope_value ({what})"
+        )
+    if stype == "uri" and not svalue.startswith("/"):
+        raise ValueError(
+            f"invalid scope_value {scope_value!r}: a uri scope must be a path "
+            f"prefix starting with '/'"
+        )
+    return stype, svalue
+
+
+def _normalize_uri_pattern(uri_pattern: str | None) -> str | None:
+    """Normalize an exploit-rule exclusion ``uri_pattern`` before sending it.
+
+    Upstream treats an empty or whitespace-only value as ABSENT (a rule-wide
+    exclusion), so blank input is dropped here rather than sent as a body
+    field or query param. The regex itself is deliberately NOT compiled here:
+    upstream validates it (<=512 chars, no ``$``/``"``/newline/CR/tab/NUL, must
+    compile as a regex) and answers HTTP 400 with the reason, which the tool
+    forwards verbatim instead of swallowing.
+    """
+    if uri_pattern is None:
+        return None
+    pat = str(uri_pattern).strip()
+    return pat or None
+
+
 def _validate_enum_list(
     name: str, values: list[str] | None, allowed: frozenset[str]
 ) -> None:
@@ -4624,24 +4695,56 @@ async def npg_get_waf_host_config(host_id: str | int, expand: bool = False) -> d
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_disable_waf_rule", description="Disable a WAF rule for a specific proxy host. REQUIRED: host_id, rule_id.")
-async def npg_disable_waf_rule(host_id: str | int, rule_id: str | int) -> dict:
+@mcp.tool(name="npg_disable_waf_rule", description="Disable a WAF rule for one proxy host, optionally scoped. REQUIRED: host_id, rule_id from npg_list_waf_rules. Optional scope_type=host|uri|param + scope_value (uri = path prefix starting /, param = request argument name) skips the rule only in that scope; reason/rule_category/rule_description are stored on the exclusion. Omit scope for a host-wide disable. Verify with npg_get_waf_host_config.")
+async def npg_disable_waf_rule(
+    host_id: str | int,
+    rule_id: str | int,
+    scope_type: str | None = None,
+    scope_value: str | None = None,
+    reason: str | None = None,
+    rule_category: str | None = None,
+    rule_description: str | None = None,
+) -> dict:
     try:
         _validate_id("host_id", host_id)
         _validate_id("rule_id", rule_id)
+        stype, svalue = _normalize_waf_exclusion_scope(scope_type, scope_value)
+        body: dict = {}
+        if stype is not None:
+            body["scope_type"] = stype
+        if svalue is not None:
+            body["scope_value"] = svalue
+        for key, val in (
+            ("reason", reason),
+            ("rule_category", rule_category),
+            ("rule_description", rule_description),
+        ):
+            if val is not None and str(val).strip():
+                body[key] = val
         c = _get_client()
-        data = await _api(c.post, f"/api/v1/waf/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/disable")
+        data = await _api(c.post, f"/api/v1/waf/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/disable", body or None)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_enable_waf_rule", description="RE-ENABLE a per-host WAF rule disabled with npg_disable_waf_rule (DELETE /waf/hosts/{host_id}/rules/{rule_id}/disable). REQUIRED: host_id, rule_id from npg_list_waf_rules. Enabling a never-disabled rule returns upstream HTTP 500 — check npg_get_waf_host_config first.")
-async def npg_enable_waf_rule(host_id: str | int, rule_id: str | int) -> dict:
+@mcp.tool(name="npg_enable_waf_rule", description="RE-ENABLE a per-host WAF rule disabled with npg_disable_waf_rule (DELETE /waf/hosts/{host_id}/rules/{rule_id}/disable). REQUIRED: host_id, rule_id from npg_list_waf_rules. Optional scope_type=host|uri|param + scope_value remove ONLY that exclusion; omit them to remove every exclusion of the rule. Enabling a never-disabled rule returns upstream HTTP 500 — check npg_get_waf_host_config first.")
+async def npg_enable_waf_rule(
+    host_id: str | int,
+    rule_id: str | int,
+    scope_type: str | None = None,
+    scope_value: str | None = None,
+) -> dict:
     try:
         _validate_id("host_id", host_id)
         _validate_id("rule_id", rule_id)
+        stype, svalue = _normalize_waf_exclusion_scope(scope_type, scope_value)
+        params: dict = {}
+        if stype is not None:
+            params["scope_type"] = stype
+        if svalue is not None:
+            params["scope_value"] = svalue
         c = _get_client()
-        data = await _api(c.delete, f"/api/v1/waf/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/disable")
+        data = await _api(c.delete, f"/api/v1/waf/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/disable", params=params or None)
         return _mutate_result(data, f"WAF rule {_id_str(rule_id)} re-enabled for host {_id_str(host_id)}")
     except Exception as e:
         return _error_result(e)
@@ -6720,44 +6823,74 @@ async def npg_get_exploit_rules_for_host(host_id: str | int, expand: bool = Fals
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_exclude_exploit_rule_from_host", description="Exclude an exploit rule on ONE proxy host (stop it blocking there). REQUIRED: host_id, rule_id.")
-async def npg_exclude_exploit_rule_from_host(host_id: str | int, rule_id: str | int) -> dict:
+@mcp.tool(name="npg_exclude_exploit_rule_from_host", description="Exclude an exploit rule on ONE proxy host (stop it blocking there). REQUIRED: host_id, rule_id. Optional uri_pattern scopes the exclusion to a URI regex (only for rules whose pattern_type is query_string/request_uri; blank = rule-wide) and reason stores a free-text note. Verify with npg_get_exploit_rules_for_host.")
+async def npg_exclude_exploit_rule_from_host(
+    host_id: str | int,
+    rule_id: str | int,
+    uri_pattern: str | None = None,
+    reason: str | None = None,
+) -> dict:
     try:
         _validate_id("host_id", host_id)
         _validate_id("rule_id", rule_id)
+        body: dict = {}
+        pat = _normalize_uri_pattern(uri_pattern)
+        if pat is not None:
+            body["uri_pattern"] = pat
+        if reason is not None and str(reason).strip():
+            body["reason"] = reason
         c = _get_client()
-        data = await _api(c.post, f"/api/v1/exploit-rules/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/exclude")
+        data = await _api(c.post, f"/api/v1/exploit-rules/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/exclude", body or None)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_remove_exploit_rule_exclusion_from_host", description="Remove a host exclusion for an exploit rule (re-enable the rule for that host). REQUIRED: host_id, rule_id.")
-async def npg_remove_exploit_rule_exclusion_from_host(host_id: str | int, rule_id: str | int) -> dict:
+@mcp.tool(name="npg_remove_exploit_rule_exclusion_from_host", description="Remove a host exclusion for an exploit rule (re-enable the rule for that host). REQUIRED: host_id, rule_id. Optional uri_pattern removes ONLY that URI-scoped exclusion; omit it to remove the rule-wide one.")
+async def npg_remove_exploit_rule_exclusion_from_host(
+    host_id: str | int,
+    rule_id: str | int,
+    uri_pattern: str | None = None,
+) -> dict:
     try:
         _validate_id("host_id", host_id)
         _validate_id("rule_id", rule_id)
+        pat = _normalize_uri_pattern(uri_pattern)
         c = _get_client()
-        data = await _api(c.delete, f"/api/v1/exploit-rules/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/exclude")
+        data = await _api(c.delete, f"/api/v1/exploit-rules/hosts/{_id_path(host_id)}/rules/{_id_path(rule_id)}/exclude", params={"uri_pattern": pat} if pat is not None else None)
         return _mutate_result(data, f"Rule {_id_str(rule_id)} re-enabled for host {_id_str(host_id)}")
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_global_exclude_exploit_rule", description="Exclude an exploit rule on EVERY host (stop it blocking anywhere). REQUIRED: rule_id.")
-async def npg_global_exclude_exploit_rule(rule_id: str | int) -> dict:
+@mcp.tool(name="npg_global_exclude_exploit_rule", description="Exclude an exploit rule on EVERY host (stop it blocking anywhere). REQUIRED: rule_id. Optional uri_pattern scopes the exclusion to a URI regex (only for rules whose pattern_type is query_string/request_uri; blank = rule-wide) and reason stores a free-text note. Verify with npg_list_exploit_rules.")
+async def npg_global_exclude_exploit_rule(
+    rule_id: str | int,
+    uri_pattern: str | None = None,
+    reason: str | None = None,
+) -> dict:
     try:
         _validate_id("rule_id", rule_id)
+        body: dict = {}
+        pat = _normalize_uri_pattern(uri_pattern)
+        if pat is not None:
+            body["uri_pattern"] = pat
+        if reason is not None and str(reason).strip():
+            body["reason"] = reason
         c = _get_client()
-        data = await _api(c.post, f"/api/v1/exploit-rules/{_id_path(rule_id)}/global-exclude")
+        data = await _api(c.post, f"/api/v1/exploit-rules/{_id_path(rule_id)}/global-exclude", body or None)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_remove_exploit_rule_global_exclusion", description="Remove a global exclusion for an exploit rule (re-enable the rule everywhere). REQUIRED: rule_id.")
-async def npg_remove_exploit_rule_global_exclusion(rule_id: str | int) -> dict:
+@mcp.tool(name="npg_remove_exploit_rule_global_exclusion", description="Remove a global exclusion for an exploit rule (re-enable the rule everywhere). REQUIRED: rule_id. Optional uri_pattern removes ONLY that URI-scoped exclusion; omit it to remove the rule-wide one.")
+async def npg_remove_exploit_rule_global_exclusion(
+    rule_id: str | int,
+    uri_pattern: str | None = None,
+) -> dict:
     try:
         _validate_id("rule_id", rule_id)
+        pat = _normalize_uri_pattern(uri_pattern)
         c = _get_client()
-        data = await _api(c.delete, f"/api/v1/exploit-rules/{_id_path(rule_id)}/global-exclude")
+        data = await _api(c.delete, f"/api/v1/exploit-rules/{_id_path(rule_id)}/global-exclude", params={"uri_pattern": pat} if pat is not None else None)
         return _mutate_result(data, f"Rule {_id_str(rule_id)} re-enabled globally")
     except Exception as e:
         return _error_result(e)
