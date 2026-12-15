@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.25.0] - 2026-12-16
+
+### What changed
+- **Per-host WAF rule exclusions can now be scoped instead of host-wide.** `npg_disable_waf_rule` accepts `scope_type` (`host`|`uri`|`param`) + `scope_value` and stores `reason`/`rule_category`/`rule_description` on the exclusion — sent as the POST **body** (omitting the scope sends no body at all, byte-identical to the previous host-wide call). `npg_enable_waf_rule` takes the same `scope_type`/`scope_value` as **DELETE query params**, so it removes ONLY that one exclusion; omitting them still removes every exclusion of the rule. Several scopes coexist for one (host, rule) and `npg_get_waf_host_config` lists them under `exclusions[]` with `scope_type`/`scope_value`/`reason`; a duplicate `(host, rule, scope_type, scope_value)` answers upstream 409, which the tool forwards. Bad combinations (unknown `scope_type`, `scope_value` without a type, a value on the `host` scope, a missing value for `uri`/`param`, a `uri` value not starting with `/`) are rejected client-side in the standard `{"success": false, "error", "hint"}` envelope before any HTTP call.
+- **Exploit-rule exclusions gained URI scoping.** `npg_exclude_exploit_rule_from_host` and `npg_global_exclude_exploit_rule` accept `uri_pattern` (a URI regex) + `reason` in the POST body, and `npg_remove_exploit_rule_exclusion_from_host` / `npg_remove_exploit_rule_global_exclusion` take `uri_pattern` as a DELETE query param to remove ONLY that scoped exclusion (omit ⇒ the rule-wide one). Blank/whitespace `uri_pattern` is normalized to absent (= rule-wide), and the regex is deliberately NOT pre-compiled: upstream validates it (≤512 chars, no `$`/`"`/control chars, must compile) and its 400 detail is forwarded verbatim. `uri_pattern` is valid only on `query_string`/`request_uri` rules — any other `pattern_type` answers upstream 400 (`uri_pattern is only supported for query_string and request_uri rules`), also forwarded. `npg_list_exploit_rules` shows the global rows per scope under `global_exclusions`, `npg_get_exploit_rules_for_host` a representative `exclusion`.
+- **`npg_get_certificate_download` can return a single PEM instead of the ZIP.** New `file_type=cert|key|chain|fullchain|all` maps to `?type=` on `GET /certificates/{id}/download`: the four single-material values return one PEM decoded as plain text (`application/x-pem-file`, no `encoding` key); `all` or omitted returns the ZIP as base64 (`content_type: application/zip`). `chain` needs an issuer cert and the upstream 400 `Chain certificate not available` surfaces as the standard error envelope; invalid values fail pydantic validation with the accepted list.
+- **`npg_check_update` gained `force`.** `force=true` sends `?force=true` (string enum) to bypass the cached update check; the tool never sends `force=false`. Upstream throttles forced re-checks, so a tight loop can still return the cached answer — the description says so.
+- **Read tier admits three more pure-GET tools.** `_READ_TIER_ALLOWLIST` now carries five entries: the existing `npg_bulk_get_proxy_host_full` and `npg_bulk_export_proxy_hosts` plus `npg_export_proxy_host` (single-host export bundle), `npg_match_filter_subscriptions` (which subscription blocked a client) and `npg_system_self_check` (one-shot diagnostic — GET only, never reloads nginx). Read tier 153 → 156; standard 283 and full 332 are unchanged. Each entry is still proved `{"get"}`-only by an AST test, and `.env.example`, both READMEs, `tool-schemas.yaml`, the tier-count tests and the allowlist test were updated together.
+- **All six retouched tools' `description=` were rewritten in the same commit as their signature change** (scoped `scope_type`/`scope_value`, `uri_pattern`/`reason`, `file_type`, `force`), so the publish workflow's signature⇒description gate stays green; `tool-schemas.yaml` was regenerated and `regenerate_all_docs.py --check` exits 0 (DESC_LEN longest 460).
+- `.gitignore` now ignores the pipeline's `.kanban-svrforum-drafts/` directory.
+
+### What's new
+- **Scoped WAF rule exclusions** — `npg_disable_waf_rule(scope_type="host"|"uri"|"param", scope_value=…, reason=…, rule_category=…, rule_description=…)` and the scoped-removal form `npg_enable_waf_rule(scope_type=…, scope_value=…)`.
+- **URI-scoped exploit-rule exclusions** — `npg_exclude_exploit_rule_from_host`, `npg_global_exclude_exploit_rule`, `npg_remove_exploit_rule_exclusion_from_host` and `npg_remove_exploit_rule_global_exclusion` all take `uri_pattern` (plus `reason` on the exclude side).
+- **`npg_get_certificate_download(file_type=…)`** — `cert` / `key` / `chain` / `fullchain` as plain PEM text, `all` (or omitted) as a base64 ZIP.
+- **`npg_check_update(force=true)`** — forced (throttled) re-check of the update status.
+- **Read tier exposes three more tools:** `npg_export_proxy_host`, `npg_match_filter_subscriptions`, `npg_system_self_check` — served surface unchanged at 332 tools: read 156 / standard 283 / full 332 (was read 153).
+
+### Breaking changes
+- (none) — no tool or parameter was removed, renamed or re-typed, no default, auth path or configuration requirement changed, and every new parameter is optional with the omitted case producing the same request as before.
+
 ## [1.24.0] - 2026-12-13
 
 ### What changed
