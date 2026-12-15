@@ -5787,11 +5787,12 @@ async def npg_get_docker_containers(expand: bool = False) -> dict:
 
 # ── Update Check ───────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_check_update", description="CHECK for a newer NPG release (GET system-settings/update/check — this is the v0.3.19 reroute; older docs calling /update/check are stale). Result is cached upstream; a failed lookup returns 200 with check_failed=true, not an error. expand=true lifts the result cap.")
-async def npg_check_update(expand: bool = False) -> dict:
+@mcp.tool(name="npg_check_update", description="CHECK for a newer NPG release (GET system-settings/update/check — the v0.3.19 reroute; older docs calling /update/check are stale). Result is cached upstream; force=true bypasses the cache (throttled — a tight loop still returns the cached answer). A failed lookup returns 200 with check_failed=true, not an error. expand=true lifts the result cap.")
+async def npg_check_update(force: bool = False, expand: bool = False) -> dict:
     c = _get_client()
     try:
-        data = await _api(c.get, "/api/v1/system-settings/update/check")
+        params = {"force": "true"} if force else None
+        data = await _api(c.get, "/api/v1/system-settings/update/check", params=params)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
@@ -6806,15 +6807,16 @@ async def npg_get_certificate_logs(cert_id: str | int, expand: bool = False) -> 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_certificate_download", description="Download certificate material (PEM/zip). REQUIRED: cert_id. Returns base64-encoded content (encoding=base64) for binary payloads (zip) — decode before writing to disk; text/* responses return plain data. expand=true lifts the result cap.")
-async def npg_get_certificate_download(cert_id: str | int, expand: bool = False) -> dict:
+@mcp.tool(name="npg_get_certificate_download", description="Download certificate material. REQUIRED: cert_id. Optional file_type=cert|key|chain|fullchain returns a single PEM as plain text (chain needs an issuer cert); all (or omitted) returns a ZIP as base64 (encoding=base64). Invalid type → upstream 400. expand=true lifts the result cap.")
+async def npg_get_certificate_download(cert_id: str | int, file_type: Literal["cert", "key", "chain", "fullchain", "all"] | None = None, expand: bool = False) -> dict:
     try:
         _validate_id("cert_id", cert_id)
         c = _get_client()
+        params = {"type": file_type} if file_type is not None else None
         content, content_type = await _api(
-            c.get_bytes, f"/api/v1/certificates/{_id_path(cert_id)}/download"
+            c.get_bytes, f"/api/v1/certificates/{_id_path(cert_id)}/download", params=params
         )
-        if content_type.startswith("text/"):
+        if content_type.startswith("text/") or content_type.split(";", 1)[0].strip().lower() == "application/x-pem-file":
             return {"success": True, "data": content.decode("utf-8", "replace")}
         import base64
         return {"success": True, "data": base64.b64encode(content).decode("ascii"), "encoding": "base64", "content_type": content_type}

@@ -162,6 +162,62 @@ class TestDownloadToolsBase64RoundTrip:
         assert "encoding" not in result
 
 
+class TestCertificateDownloadFileType:
+    """npg_get_certificate_download maps file_type -> ?type=<value>.
+
+    Omitted/None keeps the pre-change request byte-identical (no query string,
+    upstream default type=all -> ZIP base64). Explicit values send exactly one
+    query key. application/x-pem-file bodies decode as plain text.
+    """
+
+    PATH = "/api/v1/certificates/cid-9/download"
+
+    def _run(self, monkeypatch, file_type, raw, ctype):
+        seen = {}
+
+        def _fake_get_bytes(self, path, params=None):
+            seen["path"] = path
+            seen["params"] = params
+            return raw, ctype
+
+        monkeypatch.setenv("NPG_API_TOKEN", "ng_test")
+        monkeypatch.setattr(NPGClient, "get_bytes", _fake_get_bytes)
+        import asyncio
+        kwargs = {} if file_type is None else {"file_type": file_type}
+        coro = main_mod.npg_get_certificate_download("cid-9", **kwargs)
+        return asyncio.run(coro), seen
+
+    PEM = b"-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"
+
+    @pytest.mark.parametrize("file_type", ["cert", "key", "chain", "fullchain"])
+    def test_single_pem_type_sends_query_and_decodes_text(self, file_type, monkeypatch):
+        result, seen = self._run(
+            monkeypatch, file_type, self.PEM, "application/x-pem-file")
+        assert seen["path"] == self.PATH
+        assert seen["params"] == {"type": file_type}
+        assert result == {"success": True, "data": self.PEM.decode()}
+
+    def test_all_explicit_sends_query_and_returns_base64_zip(self, monkeypatch):
+        raw = _make_zip({"fullchain.pem": "cert", "privkey.pem": "key"})
+        result, seen = self._run(monkeypatch, "all", raw, "application/zip")
+        assert seen["params"] == {"type": "all"}
+        assert result["encoding"] == "base64"
+        assert result["content_type"] == "application/zip"
+        assert base64.b64decode(result["data"]) == raw
+
+    def test_omitted_sends_no_params_regression(self, monkeypatch):
+        raw = _make_zip({"fullchain.pem": "cert"})
+        result, seen = self._run(monkeypatch, None, raw, "application/zip")
+        assert seen["params"] is None
+        assert result["encoding"] == "base64"
+        assert base64.b64decode(result["data"]) == raw
+
+    def test_pem_content_type_with_charset_still_text(self, monkeypatch):
+        result, _ = self._run(
+            monkeypatch, "key", b"PRIVATE KEY", "application/x-pem-file; charset=utf-8")
+        assert result == {"success": True, "data": "PRIVATE KEY"}
+
+
 class TestDownloadLogFileTruncation:
     """npg_download_log_file caps raw text at _LOG_DOWNLOAD_MAX_BYTES."""
 

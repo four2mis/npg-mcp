@@ -3168,8 +3168,12 @@ npg_get_docker_containers:
       default: false
 
 npg_check_update:
-  description: "CHECK for a newer NPG release (GET system-settings/update/check — this is the v0.3.19 reroute; older docs calling /update/check are stale). Result is cached upstream; a failed lookup returns 200 with check_failed=true, not an error. expand=true lifts the result cap."
+  description: "CHECK for a newer NPG release (GET system-settings/update/check — the v0.3.19 reroute; older docs calling /update/check are stale). Result is cached upstream; force=true bypasses the cache (throttled — a tight loop still returns the cached answer). A failed lookup returns 200 with check_failed=true, not an error. expand=true lifts the result cap."
   parameters:
+    - name: force
+      type: boolean
+      required: false
+      default: false
     - name: expand
       type: boolean
       required: false
@@ -4060,11 +4064,14 @@ npg_get_certificate_logs:
       default: false
 
 npg_get_certificate_download:
-  description: "Download certificate material (PEM/zip). REQUIRED: cert_id. Returns base64-encoded content (encoding=base64) for binary payloads (zip) — decode before writing to disk; text/* responses return plain data. expand=true lifts the result cap."
+  description: "Download certificate material. REQUIRED: cert_id. Optional file_type=cert|key|chain|fullchain returns a single PEM as plain text (chain needs an issuer cert); all (or omitted) returns a ZIP as base64 (encoding=base64). Invalid type → upstream 400. expand=true lifts the result cap."
   parameters:
     - name: cert_id
       type: integer | string
       required: true
+    - name: file_type
+      type: string
+      required: false
     - name: expand
       type: boolean
       required: false

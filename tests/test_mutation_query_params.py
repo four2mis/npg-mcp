@@ -229,3 +229,28 @@ class TestDeleteDdnsRecordRemoveProvider:
             record_id=self.RID, remove_provider=True))
         assert result["success"] is True
         assert _params_of(recording, "DELETE", "/ddns-records/") is None
+
+
+class TestCheckUpdateForce:
+    """npg_check_update sends ?force=true only when force=True.
+
+    Upstream's swagger declares `force` as a string enum ['true'] and ignores
+    any other value, so force=False must send no param at all (regression:
+    the pre-change request had no query string).
+    """
+
+    def test_force_true_sends_force_true(self, recording):
+        result = _run(main_mod.npg_check_update(force=True))
+        assert result["success"] is True
+        assert _params_of(
+            recording, "GET", "/system-settings/update/check") == {"force": "true"}
+
+    def test_default_sends_no_params_regression(self, recording):
+        result = _run(main_mod.npg_check_update())
+        assert result["success"] is True
+        assert _params_of(recording, "GET", "/system-settings/update/check") is None
+
+    def test_force_false_sends_no_params(self, recording):
+        result = _run(main_mod.npg_check_update(force=False))
+        assert result["success"] is True
+        assert _params_of(recording, "GET", "/system-settings/update/check") is None
