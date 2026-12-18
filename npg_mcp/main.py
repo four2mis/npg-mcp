@@ -4324,7 +4324,7 @@ async def npg_update_proxy_host_geo(host_id: str | int, enabled: bool | None = N
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_delete_proxy_host_geo", description="DELETE a proxy host's geo restriction, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed). skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once.")
+@mcp.tool(name="npg_delete_proxy_host_geo", description="DELETE a proxy host's geo restriction, back to inherit. REQUIRED: host_id. Needs proxy:write only — NPG 2.75.1 fixed #434, so a proxy:write-only API token is enough (2.75.0 erroneously also demanded proxy:delete). skip_reload=true deletes without nginx regen for this host — batch changes then call npg_sync_proxy_hosts once.")
 async def npg_delete_proxy_host_geo(host_id: str | int, skip_reload: bool | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4444,7 +4444,7 @@ async def npg_update_proxy_host_challenge(
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_delete_proxy_host_challenge", description="DELETE a proxy host's CAPTCHA/challenge row, back to inherit. REQUIRED: host_id. 2.75.0 re-scoped this to proxy:write, but an API token still needs proxy:delete as well (upstream bug, filed).")
+@mcp.tool(name="npg_delete_proxy_host_challenge", description="DELETE a proxy host's CAPTCHA/challenge row, back to inherit. REQUIRED: host_id. Needs proxy:write only — NPG 2.75.1 fixed #434, so a proxy:write-only API token is enough (2.75.0 erroneously also demanded proxy:delete).")
 async def npg_delete_proxy_host_challenge(host_id: str | int) -> dict:
     try:
         _validate_id("host_id", host_id)
