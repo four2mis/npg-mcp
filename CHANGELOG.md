@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.25.1] - 2026-12-18
+
+### What changed
+- **Synced the permission map with upstream NPG v2.75.1 (#434).** `DELETE /proxy-hosts/{id}/geo` and `DELETE /proxy-hosts/{id}/challenge` now require `proxy:write` only: upstream 2.75.0 mapped both routes to `proxy:write` in the permission middleware while `routes.go` still wrapped them in `proxy:delete`, so a `proxy:write`-only API token got 403 `{"required":"proxy:delete"}`. The v2.75.1 handler fix removes that contradiction, so the two `MANUAL_OVERRIDES` in `scripts/derive_tool_permissions.py` recording `("proxy:write", "proxy:delete")` were dropped and `npg_mcp/permission_map.py` was regenerated against the v2.75.1 registry — both entries now carry `proxy:write` alone.
+- **`npg_delete_proxy_host_geo` and `npg_delete_proxy_host_challenge` descriptions updated in the same commit:** the stale "an API token still needs proxy:delete as well (upstream bug, filed)" wording is replaced with "Needs proxy:write only — NPG 2.75.1 fixed #434, so a proxy:write-only API token is enough (2.75.0 erroneously also demanded proxy:delete)". No signature changed; the publish workflow's signature⇒description gate stays green.
+- **`swagger.yaml` re-synced to upstream NPG 2.75.1** (one-line `info.version` bump only — no path or schema change) and `tool-schemas.yaml` regenerated — `regenerate_all_docs.py --check` exits 0 (332 tools, DESC_LEN longest 460).
+- **Verified on the test stack (NPG 2.75.1):** with `NPG_TOOL_SCOPE_FILTER=1` and a `proxy:write`-only token, both delete tools are exposed (40 tools) and succeed — `success: true`, geo re-GET reverts to `enabled:false, countries:[]`, challenge re-GET to `enabled:false`; the `proxy:delete` and `proxy:read` control tools are hidden. Full-token probe: 332 tools, both deletes succeed, 6-tool regression sample green; ruff/mypy clean, pytest 960 passed, tier counts unchanged at read 156 / standard 283 / full 332.
+
+### What's new
+- (none) — this release is an upstream permission-scope sync plus description and spec regeneration; no tool, parameter or capability was added.
+
+### Breaking changes
+- (none) — the surfaced tool set, parameter signatures, defaults and tier counts (read 156 / standard 283 / full 332) are unchanged. Callers using a `proxy:write`-only API token can now call `npg_delete_proxy_host_geo` and `npg_delete_proxy_host_challenge` without also holding `proxy:delete`; tokens carrying both still work.
+
 ## [1.25.0] - 2026-12-16
 
 ### What changed
