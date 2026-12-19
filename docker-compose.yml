@@ -1,9 +1,9 @@
 services:
   npg-mcp:
-    # Pinned to the v1.25.1 release digest — a mutable :latest tag is not
+    # Pinned to the v1.26.0 release digest — a mutable :latest tag is not
     # allowed (security audit 2026-12-19). Bump this tag+digest together when
     # deploying a new release.
-    image: ghcr.io/four2mis/npg-mcp:1.25.1@sha256:71944e660270951af892798f1c624a5ae082f9519d314f273207c1d4caad3493
+    image: ghcr.io/four2mis/npg-mcp:1.26.0@sha256:3089002f573161eef8f0f0c50d15239b9db8da3ff23e7d6c898292627c757a9c
     # build: .  # uncomment to build from source instead
     container_name: npg-mcp
     restart: unless-stopped
