@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.26.0] - 2026-12-19
+
+### What changed
+- **HTTP transport now fails closed when `MCP_API_TOKEN` is empty.** The server refuses to start (`SystemExit`) with an empty token, `_bearer_auth_middleware` raises instead of returning the app unwrapped, and `docker-compose.yml` enforces the token through `${MCP_API_TOKEN:?…}`. Previously `.env.example` documented an "open mode" in which an empty token removed bearer auth entirely, leaving the 332 admin tools reachable on the published `0.0.0.0:8081` endpoint (security audit 2026-12-19, findings 1–2).
+- **`/health` now answers anonymous callers with a minimal body** — `{"status":"ok"}` or 503 `{"status":"error"}`, with no tool count, NPG-reachability or error detail; the detailed payload is returned only when the request carries `MCP_API_TOKEN` as a bearer token. The NPG probe is offloaded off the event loop (`asyncio.to_thread`), single-flighted and cached for 5 s so repeated anonymous health checks cannot stall the loop or amplify probe traffic (findings 5, 8).
+- **Access-log middleware caps its request-body tee at 64 KiB** — the full body is still forwarded to the app; only the logging buffer stops at the cap (was: every chunk appended unbounded) (finding 6).
+- **Log-injection fix** — JSON-RPC method and tool names are sanitized (control characters collapsed to spaces, 120-char cap) before they are written to the access-log line (finding 11).
+- **Dot-segment identifiers rejected** — `_validate_id` now rejects `.`/`..` (also as `../users`-style path segments) and `NPGClient._request_with_retry` refuses `.`/`..` path segments before `urljoin` can normalize them into a sibling API path (finding 12).
+- **`NPG_BASE_URL` defaults to `https://`**; a plain-`http://` base URL while `NPG_API_TOKEN` is set is refused unless `NPG_ALLOW_INSECURE_HTTP=1` is set (a warning is logged). `.env.example` carries that explicit opt-in for the private compose `npg-network` (finding 7).
+- **`NPG_TOOL_SCOPE_FILTER` now fails closed** — when the boot-time token introspection cannot establish the grant (both endpoints failing, no/ambiguous prefix match, empty/unusable permissions, unset token) the server raises `RuntimeError` and refuses to start instead of serving the unfiltered tier manifest; `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1` keeps the previous fail-open behaviour as an explicit opt-in (finding 9).
+- **Supply chain pinned** — `Dockerfile` uses a digest-pinned `python:3.11-slim` base and installs only the hash-verified `requirements.lock` (uv-compiled, `pip --require-hashes`, `--no-build-isolation`; no unpinned PyPI resolution at image build); `docker-compose.yml` deploys an immutable `<version>@sha256:<digest>` image instead of `:latest`; `publish.yml` pins all four third-party Actions to full commit SHAs and scopes `permissions` per job (validate: `contents: read` + `persist-credentials: false`; publish: `contents`/`packages`: write) (findings 3, 4, 10).
+- **Docs, schemas and tests** — `.env.example` and both READMEs document the new env vars (`NPG_ALLOW_INSECURE_HTTP`, `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN`) and the fail-closed behaviour; the compose snippet in both READMEs matches the new pinned compose file. Tests grew 960 → 995 (new health-cache/log-sanitize/tee-cap/id/client/fail-closed cases). ruff, mypy, `regenerate_all_docs.py --check` and the env-drift checks are clean; Docker build verified and smoke-tested (no-token startup refused, 401 without bearer, minimal `/health`).
+
+### What's new
+- (none) — no new MCP tool, parameter or upstream sync in this release; it is the security-audit remediation release for the 12 confirmed findings of the 2026-12-19 `hermes-security` scan.
+
+### Breaking changes
+- **HTTP transport requires `MCP_API_TOKEN`** — an empty token now refuses startup; there is no built-in open mode. Set a token in `.env` (e.g. `openssl rand -hex 32`) and send `Authorization: Bearer <token>` from every client.
+- **Cleartext `http://` `NPG_BASE_URL` with a token is refused unless `NPG_ALLOW_INSECURE_HTTP=1`** — set the opt-in for the private compose `npg-network`, or serve the NPG API over `https://`; the default base URL is now `https://npg-api:8080`.
+- **`/health` for anonymous callers is now minimal** (`{"status":"ok"}` / 503 `{"status":"error"}`) — scripts that read `tools`, `npg_reachable` or `error` from `/health` must send the bearer token.
+- **`NPG_TOOL_SCOPE_FILTER` fails closed** — with the filter enabled and introspection unable to establish the token grant the server refuses to start instead of serving the unfiltered manifest; set `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1` to restore the old behaviour.
+- **Identifier parameters reject `.`/`..` dot-segment values** — these previously reached the API path and could shift the request to a sibling endpoint; they now fail local validation.
+
 ## [1.25.1] - 2026-12-18
 
 ### What changed
