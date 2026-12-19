@@ -92,6 +92,15 @@ class TestValidateId:
         ):
             _validate_id("cert_id", "")
 
+    @pytest.mark.parametrize("bad", [".", "..", "../users", "a/../b", "..\\users"])
+    def test_rejects_dot_segment_ids(self, bad):
+        with pytest.raises(ValueError, match="dot-segment"):
+            _validate_id("host_id", bad)
+
+    @pytest.mark.parametrize("ok", ["...", "a..b", "my provider/v2", "cloudflare"])
+    def test_accepts_non_dot_segment_strings(self, ok):
+        _validate_id("slug", ok)  # no raise
+
 
 class TestValidateRequired:
     """_validate_required must reject None / empty containers and accept

@@ -49,6 +49,20 @@ _current_token: ContextVar[str] = ContextVar("npg_token", default="")
 # (startup, stdio transport, /health probe) logging cleanly without it.
 _request_id: ContextVar[str] = ContextVar("npg_request_id", default="")
 
+# Maximum bytes of an inbound request body the access-log middleware keeps for
+# JSON-RPC method/tool-name extraction. JSON-RPC requests are tiny; anything
+# bigger is a streaming payload (multipart uploads, base64 backup restore) and
+# must not be duplicated in memory just to write a log line.
+_LOG_BODY_CAP = 65536
+# Longest caller-controlled log field (JSON-RPC method / tool name) written to
+# a log line — bounds log volume and keeps one record on one line.
+_LOG_FIELD_MAX = 120
+
+# /health probe cache: one in-flight outbound probe at a time, result reused
+# for this many seconds so anonymous health checks cannot stall the event loop
+# or amplify probe traffic against the NPG API.
+_HEALTH_PROBE_TTL_SECONDS = 5.0
+
 
 def _setup_logging() -> None:
     """Configure stdlib logging for container output.
@@ -83,12 +97,25 @@ def _setup_logging() -> None:
             logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def _sanitize_log_field(value: str) -> str:
+    """Make a caller-controlled string safe for a single log line.
+
+    JSON-RPC method and tool names come straight from the request body, so a
+    caller can embed CR/LF/control characters to forge additional log lines or
+    corrupt log-based monitoring. Collapse every control character to a space
+    and cap the length so the note can never split or flood a log record.
+    """
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", value)
+    return cleaned[:_LOG_FIELD_MAX]
+
+
 def _request_note(body: bytes) -> str:
     """Extract a short RPC/tool identifier from a JSON-RPC body for log lines.
 
     Only the JSON-RPC method and the tool name are read; argument payloads,
-    headers, and tokens are never logged. Returns "" when the body is not
-    parseable JSON-RPC.
+    headers, and tokens are never logged. The extracted values are sanitized
+    (control characters removed, length capped) before they reach the log.
+    Returns "" when the body is not parseable JSON-RPC.
     """
     if not body:
         return ""
@@ -103,10 +130,10 @@ def _request_note(body: bytes) -> str:
         params = data.get("params")
         name = params.get("name") if isinstance(params, dict) else None
         if isinstance(name, str):
-            return f" tool={name}"
+            return f" tool={_sanitize_log_field(name)}"
         return " rpc=tools/call"
     if isinstance(rpc, str):
-        return f" rpc={rpc}"
+        return f" rpc={_sanitize_log_field(rpc)}"
     return ""
 
 
@@ -147,11 +174,17 @@ def _access_log_middleware(app):
         client_ip = str(client[0] or "")
 
         chunks: list[bytes] = []
+        buffered = 0
 
         async def _tee_receive():
+            nonlocal buffered
             message = await receive()
             if message["type"] == "http.request" and message.get("body"):
-                chunks.append(message["body"])
+                room = _LOG_BODY_CAP - buffered
+                if room > 0:
+                    chunk = message["body"][:room]
+                    chunks.append(chunk)
+                    buffered += len(chunk)
             return message
 
         status = {"code": 0}
@@ -201,13 +234,16 @@ def _probe_npg(timeout: float = 3.0) -> bool:
     this function never raises. The probe path never logs tokens or secrets.
     """
     try:
+        token = os.environ.get("NPG_API_TOKEN", "").strip()
+        # Same cleartext-HTTP guard as NPGClient: an insecure base URL is a
+        # configuration error, not a healthy deployment.
+        client_mod.validate_base_url(client_mod.get_base_url(), token)
         client = httpx.Client(
             base_url=client_mod.get_base_url(),
             timeout=timeout,
             follow_redirects=True,
         )
         try:
-            token = os.environ.get("NPG_API_TOKEN", "").strip()
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             resp = client.get("/api/v1/settings", headers=headers)
             return resp.status_code < 500
@@ -220,21 +256,56 @@ def _probe_npg(timeout: float = 3.0) -> bool:
 def _health_app(exposed_tools: int):
     """Build a minimal Starlette app exposing the unauthenticated /health route.
 
-    The route reports whether the MCP server is initialized (tool count after
-    configure_toolset), whether NPG_API_TOKEN is configured, and whether the
-    NPG API is reachable. It is a plain HTTP route — NOT an MCP tool — and is
-    mounted OUTSIDE the bearer-auth middleware so a healthcheck can call it
-    without carrying MCP_API_TOKEN. stdio transport never builds this app.
+    The route is plain HTTP — NOT an MCP tool — and is mounted OUTSIDE the
+    bearer-auth middleware so a container healthcheck can call it without
+    carrying MCP_API_TOKEN. Anonymous callers get only a minimal liveness
+    body (``{"status": "ok"}`` / 503 ``{"status": "error"}``); the operational
+    detail (tool count, NPG reachability, error reason) is returned only when
+    the request carries the configured MCP_API_TOKEN as a bearer token.
+
+    The NPG probe is offloaded with ``asyncio.to_thread`` (it is a blocking
+    httpx call), single-flighted, and cached for
+    ``_HEALTH_PROBE_TTL_SECONDS`` — anonymous callers cannot stall the event
+    loop with repeated probes or amplify traffic against the NPG API. stdio
+    transport never builds this app.
     """
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
 
+    probe_cache: dict = {"at": 0.0, "ok": False, "task": None}
+
+    async def _cached_probe() -> bool:
+        """Return the cached probe result, refreshing it at most every TTL."""
+        now = time.monotonic()
+        task = probe_cache["task"]
+        if task is not None and now - probe_cache["at"] < _HEALTH_PROBE_TTL_SECONDS:
+            return bool(probe_cache["ok"])
+        if task is None or task.done():
+            task = asyncio.ensure_future(asyncio.to_thread(_probe_npg))
+            probe_cache["task"] = task
+        try:
+            ok = bool(await asyncio.shield(task))
+        except Exception:
+            ok = False
+        probe_cache["at"] = time.monotonic()
+        probe_cache["ok"] = ok
+        return ok
+
+    def _detail_authorized(request) -> bool:
+        token = os.environ.get("MCP_API_TOKEN", "").strip()
+        if not token:
+            return False
+        auth = request.headers.get("authorization", "")
+        return hmac.compare_digest(auth, f"Bearer {token}")
+
     async def _health(request) -> JSONResponse:
         token_ok = bool(os.environ.get("NPG_API_TOKEN", "").strip())
-        reachable = _probe_npg()
+        reachable = await _cached_probe()
+        detailed = _detail_authorized(request)
         if not token_ok or not reachable:
-            return JSONResponse(
-                {
+            body: dict = {"status": "error"}
+            if detailed:
+                body = {
                     "status": "error",
                     "tools": exposed_tools,
                     "npg_reachable": reachable,
@@ -243,12 +314,13 @@ def _health_app(exposed_tools: int):
                         if not token_ok
                         else "NPG API unreachable"
                     ),
-                },
-                status_code=503,
+                }
+            return JSONResponse(body, status_code=503)
+        if detailed:
+            return JSONResponse(
+                {"status": "ok", "tools": exposed_tools, "npg_reachable": True}
             )
-        return JSONResponse(
-            {"status": "ok", "tools": exposed_tools, "npg_reachable": True}
-        )
+        return JSONResponse({"status": "ok"})
 
     app = Starlette()
     app.add_route("/health", _health, methods=["GET"])
@@ -732,6 +804,12 @@ def _validate_id(name: str, value) -> None:
     """Validate a required ID parameter before any API call is made.
 
     Accepts a positive integer or a non-empty string (UUIDs, slugs, etc.).
+    String ids must not be dot-segments or contain path separators: ids are
+    interpolated into API paths with ``quote(..., safe="")``, and a literal
+    ``..`` survives that quoting and is then collapsed by urllib's
+    ``urljoin`` — letting a caller shift the outbound request to a sibling
+    API path. Rejecting those values locally keeps every request on its
+    intended endpoint.
     Raises ValueError with a clear message — each tool's ``except Exception``
     block catches it and returns ``{"success": False, "error": str(e)}``.
     This runs BEFORE ``_get_client()`` so no connection is wasted on bad input.
@@ -742,6 +820,17 @@ def _validate_id(name: str, value) -> None:
         raise ValueError(f"{name} is required (got: {value!r})")
     if isinstance(value, int) and value <= 0:
         raise ValueError(f"{name} is required (got: {value!r})")
+    if isinstance(value, str):
+        text = value.strip()
+        # A literal "." or ".." (alone or as a "/"-separated path segment,
+        # e.g. "../users") would survive quote(safe="") and be collapsed by
+        # urljoin — reject those; ordinary slug characters (including an
+        # encoded "/" inside one segment) stay allowed.
+        if any(part in (".", "..") for part in text.replace("\\", "/").split("/")):
+            raise ValueError(
+                f"{name} must be a plain identifier (got: {value!r}) — "
+                "dot-segment values are not allowed"
+            )
 
 
 def _reject_empty_optional_id(name: str, value) -> None:
@@ -6379,14 +6468,20 @@ async def npg_get_backup_stats(expand: bool = False) -> dict:
 def _bearer_auth_middleware(app, expected_token: str):
     """Require a bearer Authorization header on every request except /health.
 
-    Returns the app unchanged if no MCP_API_TOKEN is configured (open mode,
-    for local/LAN-only use). When set, unauthenticated/non-matching requests
-    get a 401 and are never forwarded to MCP. The unauthenticated /health
-    route (added by _health_app before this middleware wraps the app) is the
-    single exception — a container healthcheck cannot carry MCP_API_TOKEN.
+    MCP_API_TOKEN is mandatory for the HTTP transport: an empty token is a
+    configuration error, not an "open mode". Raising here fails closed — the
+    server cannot start with authentication disabled and an exposed admin
+    tool surface. When set, unauthenticated/non-matching requests get a 401
+    and are never forwarded to MCP. The unauthenticated /health route (added
+    by _health_app before this middleware wraps the app) is the single
+    exception — a container healthcheck cannot carry MCP_API_TOKEN.
     """
     if not expected_token:
-        return app
+        raise ValueError(
+            "MCP_API_TOKEN is required for HTTP transport — refusing to run "
+            "with authentication disabled (set a bearer token in the "
+            "environment; see .env.example)"
+        )
 
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse
@@ -8065,9 +8160,10 @@ def main() -> None:
     # and before the transport starts so a hidden tool is never listed or
     # callable. Takes a one-off boot snapshot of the configured API token's
     # permissions (GET /api/v1/api-tokens); a restart is needed to pick up a
-    # scope change. Fails OPEN on every introspection problem — the tier
-    # manifest above stays intact — so a scoped token can never lose tools it
-    # could actually use.
+    # scope change. Fails CLOSED when enabled: if the token introspection
+    # yields no usable grant the server refuses to start instead of silently
+    # serving the unfiltered tier manifest (NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1
+    # restores the old fail-open behaviour as an explicit opt-in).
     if scopefilter.apply(mcp).applied:
         exposed_tools = len(mcp._tool_manager.list_tools())
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
@@ -8086,17 +8182,25 @@ def main() -> None:
 
     # HTTP transport: build the Starlette app and wrap it with bearer auth
     # plus request logging (outermost, so every request incl. 401s is logged).
+    # MCP_API_TOKEN is mandatory for HTTP: an empty token refuses startup
+    # (fail closed) rather than exposing the admin tool surface unauthenticated.
     # The /health route is added to the raw app FIRST (before auth/logging
     # wrap it) so it bypasses MCP_API_TOKEN — a healthcheck cannot carry the
     # token. stdio transport never builds this app.
     import uvicorn
+
+    token = os.environ.get("MCP_API_TOKEN", "").strip()
+    if not token:
+        raise SystemExit(
+            "MCP_API_TOKEN is required for HTTP transport — refusing to start "
+            "with authentication disabled (see .env.example)."
+        )
 
     app = mcp.streamable_http_app()
     # Mount the unauthenticated /health route on the raw app BEFORE auth and
     # logging wrap it, so a healthcheck (which cannot carry MCP_API_TOKEN) is
     # answered before the bearer middleware sees the request.
     app.routes.extend(_health_app(exposed_tools).routes)
-    token = os.environ.get("MCP_API_TOKEN", "").strip()
     app = _bearer_auth_middleware(app, token)
     app = _access_log_middleware(app)
 

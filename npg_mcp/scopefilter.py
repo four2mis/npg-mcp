@@ -45,22 +45,24 @@ introspection, no mid-connection manifest churn). Editing the token's scopes in
 the NPG UI therefore requires an MCP restart to take effect; the boot log and
 ``npg_get_stack_features`` both report what the snapshot saw.
 
-FAIL-OPEN, always
------------------
-Hiding a tool that would have worked is much worse than showing one that 403s:
-a hidden ``create_*`` tool removes the only path that makes a feature exist.
-So every uncertainty resolves to *expose*:
+FAIL-OPEN is opt-in; the default is FAIL-CLOSED
+------------------------------------------------
+When the filter is enabled and the boot introspection cannot establish the
+token's grant — BOTH endpoints failing (403/timeout/transport error), no
+matching prefix, an ambiguous prefix (>1 row), an unset ``NPG_API_TOKEN``, or
+an empty / unparseable permissions array — the server REFUSES TO START
+(``RuntimeError``) instead of silently serving the unfiltered tier manifest.
+An operator who really wants the old behaviour can set
+``NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1`` to explicitly accept the unfiltered
+manifest (a warning is logged and the snapshot records the reason).
 
-* any introspection failure — BOTH endpoints failing: a 403/timeout/transport
-  error from ``/api/v1/api-tokens`` AND from ``/api/v1/auth/me``, no matching
-  prefix, an ambiguous prefix (>1 row), an unset ``NPG_API_TOKEN``, or an empty
-  / unparseable permissions array;
+What is always exposed regardless of introspection:
+
 * any tool with no entry in :data:`npg_mcp.permission_map.TOOL_PERMISSIONS`
   (a freshly synced upstream endpoint cannot be accidentally hidden);
 * any tool whose mapped permissions are empty (public/self-service routes).
 
-The failure reason is logged at WARNING and reported by
-:func:`hidden_by_scope`, but it never removes a tool.
+The failure reason is logged and reported by :func:`hidden_by_scope`.
 
 Maintenance
 -----------
@@ -84,6 +86,10 @@ from npg_mcp.permission_map import TOOL_PERMISSIONS
 logger = logging.getLogger("npg_mcp.scopefilter")
 
 FILTER_ENV = "NPG_TOOL_SCOPE_FILTER"
+# Explicit opt-in to the legacy fail-open behaviour (serve the unfiltered
+# manifest when introspection cannot establish the grant). Default: fail
+# closed (apply() raises RuntimeError).
+FAIL_OPEN_ENV = "NPG_TOOL_SCOPE_FILTER_FAIL_OPEN"
 
 # Shape of a permission string an API token may carry: ``*``, ``area:verb`` or
 # a ``area:*`` family wildcard.
@@ -479,6 +485,42 @@ def introspect(
     return Introspection(reason=f"{primary.reason}; {fallback.reason}")
 
 
+def _fail_open_allowed() -> bool:
+    """True when the operator explicitly opted in to the legacy fail-open mode."""
+    return os.environ.get(FAIL_OPEN_ENV, "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def _fail_closed(snapshot: FilterState, detail: str) -> None:
+    """Record the snapshot, then refuse to start unless fail-open was opted in.
+
+    ``detail`` describes why the grant could not be established. With
+    ``NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1`` the snapshot is returned by the
+    caller (legacy behaviour, warning logged); otherwise RuntimeError aborts
+    startup so the unfiltered manifest is never served silently.
+    """
+    global _STATE
+    _STATE = snapshot
+    if _fail_open_allowed():
+        logger.warning(
+            "scope filter: failing OPEN (exposing all %d tools) because %s=1 — %s",
+            snapshot.manifest_before or snapshot.manifest_after,
+            FAIL_OPEN_ENV, detail,
+        )
+        return
+    logger.error(
+        "scope filter: failing CLOSED — %s is enabled but the token grant "
+        "could not be established: %s", FILTER_ENV, detail,
+    )
+    raise RuntimeError(
+        f"{FILTER_ENV} is enabled but the token grant could not be established "
+        f"({detail}). Refusing to serve the unfiltered tool manifest. Fix "
+        f"NPG_API_TOKEN / introspection, unset {FILTER_ENV}, or set "
+        f"{FAIL_OPEN_ENV}=1 to explicitly accept the unfiltered manifest."
+    )
+
+
 def apply(
     mcp,
     enabled: bool | None = None,
@@ -492,8 +534,12 @@ def apply(
     Must run BEFORE the transport starts (removing a tool makes it unknown to
     ``tools/list`` and ``tools/call``).
 
-    Never raises and never hides anything on failure — see the module docstring
-    for the fail-open contract. Returns the recorded :class:`FilterState`.
+    Fails CLOSED by default: when the filter is enabled and the boot
+    introspection cannot establish the grant, ``RuntimeError`` is raised so the
+    server refuses to start (the unfiltered manifest is never served silently).
+    ``NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1`` restores the legacy fail-open
+    behaviour explicitly — see the module docstring. Returns the recorded
+    :class:`FilterState`.
     """
     global _STATE
     is_enabled = resolve_enabled() if enabled is None else enabled
@@ -507,8 +553,7 @@ def apply(
         names = {tool.name for tool in mcp._tool_manager.list_tools()}
     except Exception as exc:  # pragma: no cover - defensive
         snapshot.reason = f"cannot list tools: {exc}"
-        logger.warning("scope filter: %s — exposing every tool", snapshot.reason)
-        _STATE = snapshot
+        _fail_closed(snapshot, snapshot.reason)
         return snapshot
 
     snapshot.manifest_before = len(names)
@@ -534,12 +579,7 @@ def apply(
     snapshot.source = found.source
     snapshot.stored_permissions = found.stored or ()
     if found.stored is None:
-        logger.warning(
-            "scope filter: failing OPEN (exposing all %d tools) — %s",
-            len(names),
-            found.reason,
-        )
-        _STATE = snapshot
+        _fail_closed(snapshot, found.reason)
         return snapshot
 
     snapshot.granted_scopes = tuple(sorted(expand_permissions(found.stored)))

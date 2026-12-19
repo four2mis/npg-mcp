@@ -16,7 +16,9 @@ The contract under test (see ``npg_mcp/scopefilter.py``):
   dashboard/user/role;
 * the token row is found by prefix match; when the row cannot be read (a scoped
   token can never hold ``apitoken:read``) the ``/auth/me`` self endpoint is used
-  instead, and both failing fails OPEN with a reason;
+  instead, and both failing fails CLOSED (RuntimeError refuses startup) unless
+  ``NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1`` explicitly opts into the legacy
+  fail-open behaviour;
 * exposure is ``tier membership ∩ granted scopes`` — the tier filter runs first,
   so the filter can only ever narrow it;
 * the tools-list clients see reflects the filter and unannotated tools are never
@@ -299,66 +301,83 @@ def test_self_endpoint_is_not_used_when_the_row_was_read():
     assert client.calls == [LIST_PATH]
 
 
-# ── fail-open on every introspection failure ───────────────────────────
+# ── fail-closed on every introspection failure (fail-open is opt-in) ───
+
+FAILURE_CASES = [
+    # both endpoints refuse (no apitoken:read, no self route)
+    (
+        {
+            LIST_PATH: NPGError("NPG API returned HTTP 403"),
+            ME_PATH: NPGError("NPG API returned HTTP 403"),
+        },
+        "403",
+    ),
+    # transport failures on both
+    (
+        {
+            LIST_PATH: TimeoutError("timed out"),
+            ME_PATH: TimeoutError("timed out"),
+        },
+        "timed out",
+    ),
+    # unparseable token list + unparseable self payload
+    (
+        {LIST_PATH: {"unexpected": "shape"}, ME_PATH: ["not", "a", "dict"]},
+        "unexpected",
+    ),
+    # no row matches the configured token
+    (
+        {
+            LIST_PATH: token_payload(["*"], prefix="ng_ffffffff"),
+            ME_PATH: NPGError("boom"),
+        },
+        "no API-token row matches",
+    ),
+    # empty permissions array on the row, nothing usable from self either
+    (
+        {LIST_PATH: token_payload([]), ME_PATH: me_payload([])},
+        "permissions array",
+    ),
+    # garbage permission entries
+    (
+        {LIST_PATH: token_payload([""]), ME_PATH: me_payload(["", "x"])},
+        "usable",
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    "routes, reason_fragment",
-    [
-        # both endpoints refuse (no apitoken:read, no self route)
-        (
-            {
-                LIST_PATH: NPGError("NPG API returned HTTP 403"),
-                ME_PATH: NPGError("NPG API returned HTTP 403"),
-            },
-            "403",
-        ),
-        # transport failures on both
-        (
-            {
-                LIST_PATH: TimeoutError("timed out"),
-                ME_PATH: TimeoutError("timed out"),
-            },
-            "timed out",
-        ),
-        # unparseable token list + unparseable self payload
-        (
-            {LIST_PATH: {"unexpected": "shape"}, ME_PATH: ["not", "a", "dict"]},
-            "unexpected",
-        ),
-        # no row matches the configured token
-        (
-            {
-                LIST_PATH: token_payload(["*"], prefix="ng_ffffffff"),
-                ME_PATH: NPGError("boom"),
-            },
-            "no API-token row matches",
-        ),
-        # empty permissions array on the row, nothing usable from self either
-        (
-            {LIST_PATH: token_payload([]), ME_PATH: me_payload([])},
-            "permissions array",
-        ),
-        # garbage permission entries
-        (
-            {LIST_PATH: token_payload([""]), ME_PATH: me_payload(["", "x"])},
-            "usable",
-        ),
-    ],
-)
-def test_introspection_failures_fail_open(routes, reason_fragment):
+@pytest.mark.parametrize("routes, reason_fragment", FAILURE_CASES)
+def test_introspection_failures_fail_closed(routes, reason_fragment):
+    mcp = build_mcp()
+    before = listed(mcp)
+    with pytest.raises(RuntimeError) as ei:
+        run_apply(mcp, FakeClient(routes=routes))
+
+    assert scopefilter.FILTER_ENV in str(ei.value)
+    assert reason_fragment in str(ei.value)
+    assert listed(mcp) == before, "nothing is removed before the refusal"
+    report = scopefilter.hidden_by_scope()
+    assert report is not None and report["applied"] is False
+    assert reason_fragment in report["reason"]
+
+
+@pytest.mark.parametrize("routes, reason_fragment", FAILURE_CASES)
+def test_introspection_failures_fail_open_only_with_explicit_opt_in(
+    monkeypatch, routes, reason_fragment
+):
+    monkeypatch.setenv(scopefilter.FAIL_OPEN_ENV, "1")
     mcp = build_mcp()
     before = listed(mcp)
     state = run_apply(mcp, FakeClient(routes=routes))
 
-    assert listed(mcp) == before, "fail-open must not hide anything"
+    assert listed(mcp) == before, "opt-in fail-open must not hide anything"
     assert state.applied is False
     assert reason_fragment in state.reason
     report = scopefilter.hidden_by_scope()
     assert report is not None and report["applied"] is False
 
 
-def test_ambiguous_prefix_fails_open_when_the_fallback_also_fails():
+def test_ambiguous_prefix_fails_closed_when_the_fallback_also_fails():
     routes = {
         LIST_PATH: [
             {"token_prefix": "ng_1bee0df4", "permissions": ["*"]},
@@ -368,22 +387,16 @@ def test_ambiguous_prefix_fails_open_when_the_fallback_also_fails():
     }
     mcp = build_mcp()
     before = listed(mcp)
-    state = run_apply(mcp, FakeClient(routes=routes))
-
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        run_apply(mcp, FakeClient(routes=routes))
     assert listed(mcp) == before
-    assert state.applied is False
-    assert "ambiguous" in state.reason
 
 
-def test_unset_token_fails_open_without_any_request():
+def test_unset_token_fails_closed_without_any_request():
     mcp = build_mcp()
-    before = listed(mcp)
     client = FakeClient()
-    state = run_apply(mcp, client, token="")
-
-    assert listed(mcp) == before
-    assert state.applied is False
-    assert "NPG_API_TOKEN is not set" in state.reason
+    with pytest.raises(RuntimeError, match="NPG_API_TOKEN is not set"):
+        run_apply(mcp, client, token="")
     assert client.calls == []
 
 

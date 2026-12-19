@@ -1,6 +1,9 @@
 services:
   npg-mcp:
-    image: ghcr.io/four2mis/npg-mcp:latest
+    # Pinned to the v1.25.1 release digest — a mutable :latest tag is not
+    # allowed (security audit 2026-12-19). Bump this tag+digest together when
+    # deploying a new release.
+    image: ghcr.io/four2mis/npg-mcp:1.25.1@sha256:71944e660270951af892798f1c624a5ae082f9519d314f273207c1d4caad3493
     # build: .  # uncomment to build from source instead
     container_name: npg-mcp
     restart: unless-stopped
@@ -10,6 +13,9 @@ services:
     # .env and fill in your values. No secrets in this file.
     env_file:
       - .env
+    environment:
+      # Fail closed: refuse to start when MCP_API_TOKEN is unset or empty.
+      MCP_API_TOKEN: ${MCP_API_TOKEN:?MCP_API_TOKEN is required — set it in .env (see .env.example)}
     ports:
       - "8081:8081"
     healthcheck:

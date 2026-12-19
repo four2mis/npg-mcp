@@ -582,3 +582,66 @@ class TestHttpTimeout:
         with caplog.at_level(logging.WARNING, logger="npg_mcp.client"):
             assert client_mod._load_http_timeout() == 600.0
         assert any("clamping" in r.getMessage() for r in caplog.records)
+
+
+class TestCleartextHttpGuard:
+    """http:// NPG_BASE_URL + a bearer token is refused unless explicitly opted in."""
+
+    def test_http_base_url_with_token_raises(self, monkeypatch):
+        monkeypatch.delenv(client_mod.INSECURE_HTTP_ENV, raising=False)
+        with pytest.raises(ValueError, match="must use https://"):
+            NPGClient(base_url="http://npg.test", token="ng_test_token")
+
+    def test_http_base_url_without_token_is_allowed(self, monkeypatch):
+        monkeypatch.delenv(client_mod.INSECURE_HTTP_ENV, raising=False)
+        c = NPGClient(base_url="http://npg.test", token="")
+        assert c.base_url == "http://npg.test"
+
+    def test_https_base_url_with_token_is_allowed(self, monkeypatch):
+        monkeypatch.delenv(client_mod.INSECURE_HTTP_ENV, raising=False)
+        NPGClient(base_url="https://npg.test", token="ng_test_token")
+
+    def test_explicit_opt_in_allows_cleartext_and_warns(self, monkeypatch, caplog):
+        monkeypatch.setenv(client_mod.INSECURE_HTTP_ENV, "1")
+        with caplog.at_level(logging.WARNING, logger="npg_mcp.client"):
+            NPGClient(base_url="http://npg.test", token="ng_test_token")
+        assert any(
+            client_mod.INSECURE_HTTP_ENV in r.getMessage() for r in caplog.records
+        )
+
+    def test_default_base_url_is_https(self, monkeypatch):
+        monkeypatch.delenv("NPG_BASE_URL", raising=False)
+        monkeypatch.setattr(client_mod, "_current_base_url", "")
+        assert client_mod.get_base_url().startswith("https://")
+
+    def test_validate_base_url_helper(self, monkeypatch):
+        monkeypatch.delenv(client_mod.INSECURE_HTTP_ENV, raising=False)
+        client_mod.validate_base_url("https://x", "tok")  # no raise
+        client_mod.validate_base_url("http://x", "")       # no token -> no raise
+        with pytest.raises(ValueError):
+            client_mod.validate_base_url("http://x", "tok")
+
+
+class TestDotSegmentPathGuard:
+    """_request_with_retry refuses '.'/'..' path segments before any request."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v1/proxy-hosts/..",
+            "/api/v1/proxy-hosts/../users",
+            "/api/v1/proxy-hosts/./x",
+        ],
+    )
+    def test_dot_segment_path_rejected(self, path):
+        c = NPGClient(base_url=BASE, token="t")
+        with pytest.raises(NPGError, match="dot-segment"):
+            c.get(path)
+
+    def test_normal_path_still_works(self):
+        c = NPGClient(base_url=BASE, token="t")
+        with respx.mock:
+            respx.get(f"{BASE}/api/v1/hosts").mock(
+                return_value=httpx.Response(200, json={"ok": True})
+            )
+            assert c.get("/api/v1/hosts") == {"ok": True}

@@ -79,7 +79,10 @@ The included `docker-compose.yml`:
 ```yaml
 services:
   npg-mcp:
-    image: ghcr.io/four2mis/npg-mcp:latest
+    # Pinned to the v1.25.1 release digest — a mutable :latest tag is not
+    # allowed (security audit 2026-12-19). Bump this tag+digest together when
+    # deploying a new release.
+    image: ghcr.io/four2mis/npg-mcp:1.25.1@sha256:71944e660270951af892798f1c624a5ae082f9519d314f273207c1d4caad3493
     # build: .  # uncomment to build from source instead
     container_name: npg-mcp
     restart: unless-stopped
@@ -89,6 +92,9 @@ services:
     # .env and fill in your values. No secrets in this file.
     env_file:
       - .env
+    environment:
+      # Fail closed: refuse to start when MCP_API_TOKEN is unset or empty.
+      MCP_API_TOKEN: ${MCP_API_TOKEN:?MCP_API_TOKEN is required — set it in .env (see .env.example)}
     ports:
       - "8081:8081"
     healthcheck:
@@ -107,7 +113,7 @@ networks:
 
 Deploying the server (Docker section above) publishes the MCP endpoint at `http://<host>:8081/mcp`. Add it to any MCP-capable agent by pointing at that URL.
 
-> **If `MCP_API_TOKEN` is set (recommended for any network-exposed deployment), every MCP request MUST carry the `Authorization: Bearer <MCP_API_TOKEN>` header** — requests without it get `401`. Every client config below shows where the header goes. The token (`openssl rand -hex 32`) is set in the server's `.env` as `MCP_API_TOKEN`.
+> **`MCP_API_TOKEN` is required for the HTTP transport — the server refuses to start when it is empty.** Every MCP request MUST carry the `Authorization: Bearer <MCP_API_TOKEN>` header — requests without it get `401`. Every client config below shows where the header goes. The token (`openssl rand -hex 32`) is set in the server's `.env` as `MCP_API_TOKEN`.
 
 ### Hermes Agent
 
@@ -162,13 +168,13 @@ headers = { Authorization = "Bearer <MCP_API_TOKEN>" }
 Add a **remote / SSE+HTTP MCP server** entry in the client's MCP settings with:
 
 - **URL:** `http://<host>:8081/mcp`
-- **Headers:** `Authorization: Bearer <MCP_API_TOKEN>` (if a token is configured)
+- **Headers:** `Authorization: Bearer <MCP_API_TOKEN>` (always required over HTTP)
 
 Any MCP client that supports Streamable HTTP servers (`type: "http"` / `sse`) can connect. The endpoint is a standard FastMCP Streamable HTTP server.
 
 ### Local stdio (no HTTP server)
 
-When launched as a plain process the server defaults to `MCP_TRANSPORT=stdio` — no port, no `MCP_API_TOKEN`; the MCP client starts the process itself and talks over stdin/stdout. Point a command-server client at the venv interpreter and pass configuration through the client's `env` mapping (the package has no `.env` auto-loading):
+When launched as a plain process the server defaults to `MCP_TRANSPORT=stdio` — no port, no `MCP_API_TOKEN`; the MCP client starts the process itself and talks over stdin/stdout. Point a command-server client at the venv interpreter and pass configuration through the client's `env` mapping (the package has no `.env` auto-loading). If the NPG API itself is plain HTTP on a private network, also set `NPG_ALLOW_INSECURE_HTTP=1` — sending the bearer token over cleartext is refused by default (use an `https://` base URL whenever the API is reachable on a shared network):
 
 ```json
 {
@@ -178,6 +184,7 @@ When launched as a plain process the server defaults to `MCP_TRANSPORT=stdio` �
       "args": ["-m", "npg_mcp.main"],
       "env": {
         "NPG_BASE_URL": "http://<npg-api-host>:8080",
+        "NPG_ALLOW_INSECURE_HTTP": "1",
         "NPG_API_TOKEN": "ng_..."
       }
     }
@@ -194,6 +201,7 @@ mcp_servers:
     args: ["-m", "npg_mcp.main"]
     env:
       NPG_BASE_URL: http://<npg-api-host>:8080
+      NPG_ALLOW_INSECURE_HTTP: "1"
       NPG_API_TOKEN: ng_...
 ```
 
@@ -203,7 +211,7 @@ mcp_servers:
 
 - The server listens on `MCP_PORT` (default `8081`) bound to `MCP_HOST` (default `0.0.0.0`).
 - **DNS-rebinding protection** (`MCP_REBINDING_PROTECTION=true` by default) rejects requests whose `Host` header isn't in `MCP_ALLOWED_HOSTS`. If clients connect by hostname/IP not covered by the default (`localhost:8081,127.0.0.1:8081`), add it to `MCP_ALLOWED_HOSTS` in `.env`, e.g. `MCP_ALLOWED_HOSTS=127.0.0.1:8081,mynas.local:8081,192.168.1.50:8081`.
-- **Security first:** only expose the MCP endpoint to trusted networks. If you must expose it publicly, set `MCP_API_TOKEN` and keep `MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS` scoped (see §Environment Variables).
+- **Security first:** only expose the MCP endpoint to trusted networks. `MCP_API_TOKEN` is mandatory for HTTP (the server refuses to start without it); keep `MCP_ALLOWED_HOSTS`/`MCP_ALLOWED_ORIGINS` scoped and publish the port only on the interfaces you need (see §Environment Variables).
 
 ## Tools Reference
 
@@ -251,18 +259,20 @@ Session-only endpoints (account password changes, 2FA management, account metada
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NPG_BASE_URL` | `http://npg-api:8080` | NPG API base URL |
+| `NPG_BASE_URL` | `https://npg-api:8080` | NPG API base URL. Must be `https://` while `NPG_API_TOKEN` is set — a plain-`http://` URL is refused unless `NPG_ALLOW_INSECURE_HTTP=1` is set. |
+| `NPG_ALLOW_INSECURE_HTTP` | `0` | Explicit opt-in allowing an `http://` `NPG_BASE_URL` while `NPG_API_TOKEN` is set (e.g. the private compose `npg-network` without TLS). A warning is logged; remove it whenever the NPG API is reachable on a shared network. |
 | `NPG_API_TOKEN` | — | NPG API token (`ng_...` format). **Required.** Create one in the NPG web UI or via `POST /api/v1/api-tokens`. |
 | `MCP_PORT` | `8081` | MCP server listening port |
 | `MCP_HOST` | `0.0.0.0` | MCP server bind host |
-| `MCP_API_TOKEN` | *(empty)* | Bearer token required on the MCP endpoint. **Leave empty for open (local/LAN-only) mode.** Generate with `openssl rand -hex 32`. |
+| `MCP_API_TOKEN` | — | Bearer token required on the MCP endpoint. **Required for HTTP** — the server refuses to start when it is empty (no open mode). Generate with `openssl rand -hex 32`. |
 | `MCP_ALLOWED_HOSTS` | `localhost:port` | Comma-separated `host:port` whose `Host` header the endpoint accepts |
 | `MCP_ALLOWED_ORIGINS` | *(empty)* | Comma-separated origins accepted for cross-origin requests; restricts CSRF |
 | `MCP_REBINDING_PROTECTION` | `true` | Enable DNS-rebinding protection (disable only if it breaks your proxy) |
 | `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` for direct pipes (bare-process default), `http` for network deployment. Docker images set `http` via `ENV`. |
 | `NPG_LOG_LEVEL` | `INFO` | Container log verbosity (`DEBUG`/`INFO`/`WARNING`/`ERROR`). `INFO` logs one line per inbound MCP request and per outbound NPG API call — see Container Logs below. |
 | `NPG_TOOL_LEVEL` | `full` | Layered toolset exposure: `read` (156 read-only tools), `standard` (283 tools, no destructive ops), `full` (all 332 tools). Read tools are named `npg_get_*`/`npg_list_*`/`npg_view_*`/`npg_download_*`/`npg_check_*`/`npg_detect_*`, plus five pure-GET tools admitted by an explicit allowlist (`npg_bulk_get_proxy_host_full`, `npg_bulk_export_proxy_hosts`, `npg_export_proxy_host`, `npg_match_filter_subscriptions`, `npg_system_self_check`), except three probes that write or POST (`npg_check_log_archive`, `npg_detect_telegram_chats`, `npg_check_backup_restore`), which stay at `standard`/`full` only. Hidden tools are not listed and not callable. See Toolset Levels below. |
-| `NPG_TOOL_SCOPE_FILTER` | `0` | Opt-in scope-aware tool filtering. When enabled, the server discovers the configured `NPG_API_TOKEN`'s effective permissions **once at boot** — `GET /api/v1/api-tokens` (needs `apitoken:read`) with a prefixed-row match, falling back to `GET /api/v1/auth/me` — and exposes only the tools those scopes cover: `NPG_TOOL_LEVEL` ∩ granted scopes. Scopes match by exact string (`*` and `area:*` wildcards allowed), so legacy scopes are not widened. Restart to pick up a scope change. Fails **open**: both endpoints failing (403/timeout), no or ambiguous token-prefix match, or an unset token leaves the full manifest in place, and unannotated tools are never hidden. Off by default — the manifest and tool count are then unchanged. See Scope Filtering below. |
+| `NPG_TOOL_SCOPE_FILTER` | `0` | Opt-in scope-aware tool filtering. When enabled, the server discovers the configured `NPG_API_TOKEN`'s effective permissions **once at boot** — `GET /api/v1/api-tokens` (needs `apitoken:read`) with a prefixed-row match, falling back to `GET /api/v1/auth/me` — and exposes only the tools those scopes cover: `NPG_TOOL_LEVEL` ∩ granted scopes. Scopes match by exact string (`*` and `area:*` wildcards allowed), so legacy scopes are not widened. Restart to pick up a scope change. Fails **closed**: if the grant cannot be established (both endpoints failing, no/ambiguous token-prefix match, empty/unusable permissions, unset token) the server refuses to start instead of serving the unfiltered manifest; unannotated tools are never hidden. Off by default — the manifest and tool count are then unchanged. See Scope Filtering below. |
+| `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN` | `0` | Explicit opt-in to the legacy fail-open behaviour of `NPG_TOOL_SCOPE_FILTER`: when the grant cannot be established, serve the full unfiltered manifest with a warning instead of refusing to start. |
 | `NPG_DRY_RUN` | `0` | Dry-run safety mode: when set to a truthy value (`1`/`true`/`on`), every mutating tool returns the exact request it WOULD send (`{"dry_run": true, "method", "path", "body", ...}`) instead of executing — nothing is applied. Rehearse a first deployment against a live instance before switching it off. |
 | `NPG_HTTP_TIMEOUT` | `30` | Outbound NPG API request timeout in seconds. Raise it for endpoints that legitimately run long (large access-log downloads, backup export/restore, certificate upload, full proxy-host syncs) to avoid `ReadTimeout` failures. Clamped to `[1, 600]`; invalid values fall back to `30` with a warning. |
 | `NPG_MAX_RESULT_CHARS` | `65536` | Ceiling on the serialized size (compact JSON characters) of any read/list/get tool result. Over-budget payloads are truncated at data boundaries only and carry a `truncated` metadata object; `expand=true` on the call lifts the cap. Clamped to `[1024, 8000000]`; invalid values fall back to `65536` with a warning. See Result Envelope & Truncation below. |
@@ -320,7 +330,7 @@ Because the snapshot happens at boot, **changing the token's scopes in the NPG U
 
 `hidden_by_scope` is `null` when the filter is off; `npg_get_stack_features` itself is never hidden by it, so a restricted server can always report what it hid.
 
-**It fails open, always.** Hiding a tool that would have worked is worse than showing one that answers `403` — a hidden `npg_create_*` removes the only path that makes a feature exist. Every uncertainty therefore keeps the full tier manifest: both introspection endpoints failing (`403`, timeout, transport error), no row matching the token prefix, more than one matching row (ambiguity), an unset `NPG_API_TOKEN`, or an empty/unparseable permissions array. The reason is logged at `WARNING` and returned in `hidden_by_scope.reason`. Tools that carry no permission annotation are also never hidden, so a freshly bridged upstream endpoint cannot disappear silently.
+**It fails closed by default.** When the grant cannot be established — both introspection endpoints failing (`403`, timeout, transport error), no row matching the token prefix, more than one matching row (ambiguity), an unset `NPG_API_TOKEN`, or an empty/unparseable permissions array — the server refuses to start (`RuntimeError`) rather than silently serving the unfiltered tier manifest. The reason is logged and returned in `hidden_by_scope.reason`. An operator who explicitly wants the old behaviour can set `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN=1` to accept the unfiltered manifest with a warning. Tools that carry no permission annotation are never hidden, so a freshly bridged upstream endpoint cannot disappear silently.
 
 The tool → permission map lives in `npg_mcp/permission_map.py`, generated by `scripts/derive_tool_permissions.py` from NPG's own route-authorisation registry (`api/internal/middleware/permissions.go`); `tests/test_scopefilter.py` fails when a registered tool is missing from it, so the map cannot fall behind the tool surface. With the filter off, the manifest, the tool count and the tier counts above are exactly what they are without it.
 

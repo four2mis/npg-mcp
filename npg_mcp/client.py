@@ -7,11 +7,17 @@ import os
 import time
 from contextvars import ContextVar
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 logger = logging.getLogger("npg_mcp.client")
+
+# Opt-in for cleartext http:// NPG_BASE_URL when a bearer token is configured.
+# The default is to refuse: the NPG API token is long-lived and admin-capable,
+# so sending it over plain HTTP is acceptable only on an explicitly trusted
+# private network (e.g. the compose-internal npg-network) via this opt-in.
+INSECURE_HTTP_ENV = "NPG_ALLOW_INSECURE_HTTP"
 
 # Per-request token store — scoped to the current request context var so
 # concurrent clients cannot overwrite each other's session token.
@@ -178,8 +184,41 @@ def set_base_url(base_url: str) -> None:
     _current_base_url = base_url
 
 
+def _cleartext_http_allowed() -> bool:
+    """True when the operator explicitly opted in to cleartext HTTP."""
+    return os.environ.get(INSECURE_HTTP_ENV, "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def validate_base_url(base_url: str, token: str) -> None:
+    """Refuse cleartext ``http://`` API traffic when a bearer token is set.
+
+    The NPG bearer token is long-lived and admin-capable; over plain HTTP any
+    observer on the network path can capture and reuse it. An ``https://`` base
+    URL is always accepted. Cleartext is allowed only when the operator sets
+    ``NPG_ALLOW_INSECURE_HTTP=1`` (with a warning logged), for deployments
+    whose NPG API is reachable only on a private network such as the compose
+    ``npg-network``.
+    """
+    scheme = urlsplit(base_url).scheme.lower()
+    if token and scheme != "https":
+        if _cleartext_http_allowed():
+            logger.warning(
+                "NPG_BASE_URL uses %s with a bearer token — allowed only by %s "
+                "(private network). Use https:// otherwise.",
+                scheme or "<missing>", INSECURE_HTTP_ENV,
+            )
+            return
+        raise ValueError(
+            "NPG_BASE_URL must use https:// when a bearer token is configured "
+            f"(got scheme: {scheme or '<missing>'}); set {INSECURE_HTTP_ENV}=1 "
+            "to explicitly allow cleartext HTTP on a private network"
+        )
+
+
 def get_base_url() -> str:
-    return _current_base_url or os.environ.get("NPG_BASE_URL", "http://npg-api:8080")
+    return _current_base_url or os.environ.get("NPG_BASE_URL", "https://npg-api:8080")
 
 
 def get_singleton(token: str) -> "NPGClient":
@@ -229,6 +268,7 @@ class NPGClient:
     def __init__(self, base_url: str | None = None, token: str | None = None):
         self.base_url = (base_url or get_base_url()).rstrip("/")
         self._token = token or get_token()
+        validate_base_url(self.base_url, self._token)
         headers = {}
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -371,6 +411,14 @@ class NPGClient:
         when replayed; that replay-time 404 means "already deleted", so it
         returns ``None`` rather than reporting a completed delete as failed.
         """
+        # Defense in depth for identifier-driven URLs: a literal "." or ".."
+        # path segment survives percent-encoding and would be collapsed away
+        # by urljoin below (shifting the request to a sibling API path).
+        # Tool-side _validate_id rejects such ids; refuse them here too.
+        if any(seg in (".", "..") for seg in path.split("?", 1)[0].split("/")):
+            raise NPGError(
+                "invalid request path — dot-segment segments are not allowed"
+            )
         url = urljoin(self.base_url + "/", path.lstrip("/"))
         attempts = _MAX_RETRIES + 1 if retry else 1
         for attempt in range(attempts):
