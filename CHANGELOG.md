@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.26.1] - 2026-12-20
+
+### What changed
+- **Vendored `swagger.yaml` re-synced to upstream NPG v2.75.2** — single-line `info.version` bump (`2.75.1` → `2.75.2`); the upstream v2.75.1 → v2.75.2 diff touches no route, request model or schema, and all 336 swagger operations are unchanged, so no MCP tool, parameter or `permission_map.py` entry needed updating.
+- **Verified on the isolated test stack** — HEAD `86a3e39` was built to a local image (`local/npg-mcp:86a3e39`) and exercised via live MCP calls: `npg_get_health`, `npg_get_server_info`, settings/status/dashboard/certificate/user/role/group reads, plus a full `npg_create_proxy_host` → `npg_get_proxy_host` → `npg_get_proxy_host_full` (11 sections) → `npg_get_proxy_host_diagnosis` → `npg_update_proxy_host` (`forward_port` 8090) → `npg_sync_proxy_hosts` → `npg_delete_proxy_host` → 404 cycle. Local gates: 332 tools, 0 duplicates, tier counts read 156 / standard 283 / full 332, `regenerate_all_docs.py --check` exit 0 (longest description 460 chars), pytest 995 passed, ruff and mypy clean.
+- **`docker-compose.yml` image pin carried the v1.26.0 release digest** (`ghcr.io/four2mis/npg-mcp:1.26.0@sha256:3089002f…`) — release plumbing landed after the v1.26.0 tag commit; this release refreshes the pin to the v1.26.1 digest in its own follow-up commit.
+
+### What's new
+- (none) — this release is an upstream spec-version sync only; no tool, parameter or capability was added.
+
+### Breaking changes
+- (none) — the surfaced tool set (332 tools), parameter signatures, defaults and tier counts (read 156 / standard 283 / full 332) are unchanged.
+
 ## [1.26.0] - 2026-12-19
 
 ### What changed
