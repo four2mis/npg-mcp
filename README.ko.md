@@ -79,10 +79,10 @@ docker compose up -d --build
 ```yaml
 services:
   npg-mcp:
-    # v1.26.0 릴리스 다이제스트에 고정 — 변경 가능한 :latest 태그는 허용되지
+    # v1.26.1 릴리스 다이제스트에 고정 — 변경 가능한 :latest 태그는 허용되지
     # 않습니다(보안 감사 2026-12-19). 새 릴리스 배포 시 태그와 다이제스트를
     # 함께 갱신하십시오.
-    image: ghcr.io/four2mis/npg-mcp:1.26.0@sha256:3089002f573161eef8f0f0c50d15239b9db8da3ff23e7d6c898292627c757a9c
+    image: ghcr.io/four2mis/npg-mcp:1.26.1@sha256:6b72ef9ee0cfd8d9b56b7e012c7c18c18023a86c83e16f65d3dc11c9789d8dee
     # build: .  # 주석을 해제하면 소스에서 빌드
     container_name: npg-mcp
     restart: unless-stopped

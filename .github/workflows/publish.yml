@@ -137,6 +137,48 @@ jobs:
           else:
               print(f'OK: all {measured} tool descriptions <= {DESC_LEN_CAP} chars')
 
+          # 4. COMPOSE PIN: both READMEs' compose snippet must show the same
+          #    pinned image (tag+digest) as docker-compose.yml, and the version
+          #    named in the snippet's release-digest comment must match that
+          #    tag. Mirrors the COMPOSE PIN rule in
+          #    ~/.hermes/shared-skills/npg-mcp/scripts/regenerate_all_docs.py
+          #    (repo CI cannot import that out-of-repo script — keep in sync).
+          PIN_RE = re.compile(r'^\s*image:\s*[\'"]?(ghcr\.io/four2mis/npg-mcp:\S+?)[\'"]?\s*$', re.MULTILINE)
+          with open('docker-compose.yml') as f:
+              cm = PIN_RE.search(f.read())
+          if not cm:
+              print('ERROR: docker-compose.yml has no pinned ghcr.io/four2mis/npg-mcp image line')
+              errors += 1
+          else:
+              expected_pin = cm.group(1)
+              tag_m = re.search(r':(\d+\.\d+\.\d+)(?:@|$)', expected_pin)
+              for fname in ('README.md', 'README.ko.md'):
+                  with open(fname) as f:
+                      content = f.read()
+                  pins = list(PIN_RE.finditer(content))
+                  if len(pins) != 1:
+                      print(f'ERROR: {fname}: expected 1 pinned image line in the compose snippet, found {len(pins)}')
+                      errors += 1
+                      continue
+                  got = pins[0].group(1)
+                  if got != expected_pin:
+                      print(f'ERROR: {fname}: compose snippet pins {got} but docker-compose.yml pins {expected_pin}')
+                      errors += 1
+                      continue
+                  bad_comment = False
+                  if tag_m:
+                      before = content[:pins[0].start()].rstrip().rsplit('\n', 3)[-3:]
+                      for cline in before:
+                          if 'digest' not in cline.lower() and '다이제스트' not in cline:
+                              continue
+                          vm = re.search(r'v(\d+\.\d+\.\d+)', cline)
+                          if vm and vm.group(1) != tag_m.group(1):
+                              print(f'ERROR: {fname}: pin comment names v{vm.group(1)} but the image tag is {tag_m.group(1)}')
+                              errors += 1
+                              bad_comment = True
+                  if not bad_comment:
+                      print(f'OK: {fname} compose snippet matches docker-compose.yml ({expected_pin})')
+
           if errors:
               print(f'\n{errors} file(s) out of sync. Run: regenerate_all_docs.py --write')
               sys.exit(1)
