@@ -3786,7 +3786,7 @@ _UPSTREAM_SERVER_FIELDS: tuple[str, ...] = (
     "is_down",
 )
 
-@mcp.tool(name="npg_update_proxy_host_upstream", description="UPDATE upstream/load-balancing for a proxy host (partial: omitted fields keep stored values — the tool GETs the row and re-sends it because the endpoint is full-replace). REQUIRED: host_id. Optional: scheme (http/https), servers (FULL-list replace; [{address, port, weight, is_backup}]), load_balance, health_check_enabled/path/interval/timeout/expected_status, keepalive (pool size), name (^[A-Za-z0-9_]+$).")
+@mcp.tool(name="npg_update_proxy_host_upstream", description="UPDATE upstream/load-balancing for a proxy host (partial: omitted fields keep stored values; the tool GETs the row and re-sends it — endpoint is full-replace). REQUIRED: host_id. Optional: scheme (http/https), servers (FULL-list replace; [{address, port, weight, max_fails, fail_timeout, is_backup, is_down}]), load_balance, keepalive, name (^[A-Za-z0-9_]+$), health_check_* (stored only, no effect: no nginx directive, no prober, inert since 2.76.0).")
 async def npg_update_proxy_host_upstream(host_id: str | int, scheme: str | None = None, servers: list[dict] | None = None, load_balance: str | None = None, health_check_enabled: bool | None = None, health_check_path: str | None = None, health_check_interval: int | None = None, health_check_timeout: int | None = None, health_check_expected_status: int | None = None, keepalive: int | None = None, name: str | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -5929,7 +5929,7 @@ async def npg_delete_global_uri_block_rule(rule_id: str | int) -> dict:
 
 # ── Upstream Health ────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_upstream_health", description="GET health status of an upstream pool. REQUIRED: upstream_id (UUID string). expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_upstream_health", description="GET the STORED health status of an upstream pool. Upstream runs no prober (its health_check_* settings are inert: never rendered into nginx, is_healthy/last_check_at are never updated), so this reports insert defaults, not a live check. REQUIRED: upstream_id (UUID string). expand=true lifts the result cap.")
 async def npg_get_upstream_health(upstream_id: str, expand: bool = False) -> dict:
     try:
         _validate_id("upstream_id", upstream_id)
@@ -5992,7 +5992,7 @@ async def npg_check_update(force: bool = False, expand: bool = False) -> dict:
 
 # ── ACME Test ──────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_test_acme", description="VALIDATE the stored ACME configuration (POST system-settings/acme/test — this is the v0.3.19 reroute; older docs calling /acme/test are stale). Optional: dns_provider_id (test a specific DNS provider; omit = stored config). Local consistency check only — contacts no ACME server. Returns status disabled/pending/ok.")
+@mcp.tool(name="npg_test_acme", description="VALIDATE the stored ACME configuration (POST system-settings/acme/test — this is the v0.3.19 reroute; older docs calling /acme/test are stale). Optional: dns_provider_id (test a specific DNS provider; omit = stored config). Local consistency check only — contacts no ACME server. Returns status ok|pending; 'disabled' was dropped upstream in 2.76.0 (the ACME enable switch no longer gates the test).")
 async def npg_test_acme(dns_provider_id: str | int | None = None) -> dict:
     c = _get_client()
     try:
@@ -6768,7 +6768,7 @@ async def npg_get_filter_subscription(subscription_id: str | int, expand: bool =
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_filter_subscription", description="Update a filter subscription (partial update). Pass only fields to change. Optional: name, enabled, refresh_type ('interval'|'daily'|'cron'), refresh_value (interval: '6h'/'12h'/'24h'/'48h'; daily: 'HH:MM'; cron: cron expression), exclude_private_ips. NOTE: no url change — the list URL is create-only upstream. REQUIRED: subscription_id.")
+@mcp.tool(name="npg_update_filter_subscription", description="Update a filter subscription (partial update). Pass only fields to change. Optional: name, enabled, refresh_type ('interval'|'daily'|'cron'), refresh_value (interval: '6h'/'12h'/'24h'/'48h'; daily: 'HH:MM'; cron: 5 fields 'min hour day month weekday', Sunday 0, e.g. '0 4 * * *' — upstream 2.76.0 400s an invalid schedule), exclude_private_ips. NOTE: no url change — the list URL is create-only upstream. REQUIRED: subscription_id.")
 async def npg_update_filter_subscription(
     subscription_id: str | int,
     name: str | None = None,
