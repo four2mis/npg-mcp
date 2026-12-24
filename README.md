@@ -79,10 +79,10 @@ The included `docker-compose.yml`:
 ```yaml
 services:
   npg-mcp:
-    # Pinned to the v1.26.1 release digest — a mutable :latest tag is not
+    # Pinned to the v1.26.2 release digest — a mutable :latest tag is not
     # allowed (security audit 2026-12-19). Bump this tag+digest together when
     # deploying a new release.
-    image: ghcr.io/four2mis/npg-mcp:1.26.1@sha256:6b72ef9ee0cfd8d9b56b7e012c7c18c18023a86c83e16f65d3dc11c9789d8dee
+    image: ghcr.io/four2mis/npg-mcp:1.26.2@sha256:fb0dfa7057673c91e9ec1efa79894d916ce5008fb46688ca1860f25b2b235234
     # build: .  # uncomment to build from source instead
     container_name: npg-mcp
     restart: unless-stopped
