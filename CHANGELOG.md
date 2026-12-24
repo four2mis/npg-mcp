@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.26.2] - 2026-12-25
+
+### What changed
+- **Vendored `swagger.yaml` re-synced through upstream NPG v2.75.3 → v2.76.0** — three single-line `info.version` updates (`2.75.2` → `2.75.3` → `2.75.4` → `2.76.0`). The upstream diffs touch no route, request model or schema and all 336 swagger operations are unchanged, so no MCP tool, parameter or `permission_map.py` entry needed updating.
+- **Four tool descriptions corrected to match upstream NPG 2.76.0 behavior** (descriptions only — no signature change): `npg_update_proxy_host_upstream` now documents the upstream server fields `max_fails` / `fail_timeout` / `is_down` and states that `health_check_*` is stored-only (no nginx directive, no prober — inert since 2.76.0); `npg_get_upstream_health` says it reports the stored insert defaults, not a live check; `npg_test_acme` returns `ok|pending` (upstream dropped `disabled` in 2.76.0); `npg_update_filter_subscription` spells out the 5-field cron format (Sunday 0) that upstream 2.76.0 validates with a 400. `tool-schemas.yaml` was regenerated in the same commit; all descriptions stay within DESC_LEN.
+- **`docker-compose.yml` and both README compose snippets re-pinned to the v1.26.1 release digest** (`ghcr.io/four2mis/npg-mcp:1.26.1@sha256:6b72ef9e…`) — the v1.26.1 pin commit landed after that release's tag commit, so the three pins now agree.
+- **New `COMPOSE PIN` gate in the `publish.yml` validate job** — the workflow now fails when `README.md` / `README.ko.md`'s compose snippet pins a different tag+digest than `docker-compose.yml`, or when the snippet's release-digest comment names a different version, so the README copies can no longer silently lag behind the pinned compose file.
+- **Verified on the isolated test stack** — HEAD was built to a local image and exercised via live MCP calls: the four updated descriptions are served with the 2.76.0 wording and their tools behave accordingly (`npg_update_proxy_host_upstream` accepts and renders `max_fails`/`fail_timeout`/`is_backup`/`is_down` while `health_check_*` emits no nginx directive; `npg_get_upstream_health` reports stored-only health; `npg_test_acme` returns `status: pending`; `npg_update_filter_subscription` is reachable), plus a 16-tool regression sample, all `success: true`. Local gates: 332 tools, 0 duplicates, tier counts read 156 / standard 283 / full 332, `regenerate_all_docs.py --check` exit 0, pytest 995 passed, ruff and mypy clean.
+
+### What's new
+- (none) — this release is an upstream spec-version sync plus description and release-metadata accuracy fixes; no tool, parameter or capability was added.
+
+### Breaking changes
+- (none) — the surfaced tool set (332 tools), parameter signatures, defaults and tier counts (read 156 / standard 283 / full 332) are unchanged.
+
 ## [1.26.1] - 2026-12-20
 
 ### What changed
