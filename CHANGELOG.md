@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.27.0] - 2026-12-26
+
+### What changed
+- **Upstream NPG v2.79.0 sync** — `swagger.yaml` re-fetched to 2.79.0 (342 operations), `npg_mcp/permission_map.py` regenerated for the 6 new routes, and `tool-schemas.yaml` + both READMEs regenerated in the same commit. Tool count 332 → 338, tier counts read 159 / standard 289 / full 338 (`.env.example`, both READMEs and the tests updated together).
+- **`npg_create_proxy_host` and `npg_clone_proxy_host` gained `auto_https`** — the upstream "get HTTPS by itself" instruction (`AutoHTTPS`, not a stored field). Because upstream 400s when it is combined with an explicit certificate, the create tool drops its hardcoded `ssl_enabled=True` default from the body when `auto_https=true` and rejects `ssl_cert_id` client-side; the clone tool rejects `certificate_id` / `cert_provider` alongside it. HTTPS state is then polled from the host (`https.state` active|waiting|failed).
+- **`npg_test_waf_pattern` / `npg_test_waf_all_patterns` are no longer target_url-only** — `target_url` is now optional and `host_header` was added; `host_header` alone fires the payload at NPG's own nginx (over HTTPS when it has a cert for that name), and a call with both empty is rejected locally (upstream 400). 2.79.0 also changed the result semantics: `blocked` is true only for 403/406/429, and a transport failure now reports `status_code: 0`, `blocked: false` with `error` + `code` (`no_answer` | `refuses_anyway`) instead of "blocked"; `test-all` results are sorted by `attack_type` and the sweep stops after the first no-answer.
+- **`npg_test_dns_provider` now has TWO shapes** (upstream `oneOf`) — `provider_id` alone sends `{"id": ...}` and tests a STORED provider's saved credentials; the create-payload shape (name + provider_type + credentials) still tests unsaved credentials, and combining `provider_id` with those fields is rejected client-side.
+- **Descriptions-only behavior notes for 2.79.0** — `npg_update_proxy_host_challenge` documents that `page_title` / `page_message` are now rendered on the CAPTCHA page; `npg_create_notification_channel` / `npg_update_notification_channel` list the new `host.down` / `host.recovered` events; `npg_create_redirect_host` documents the 409 when another proxy or redirect host already answers to one of the domains (case-insensitive); `npg_upload_restore_backup` documents the 2 GB panel limit and HTTP 206 = partial restore. No signature changed.
+- **Verified on the isolated test stack** — HEAD `9d52444` was built to a local image (`local/npg-mcp:9d52444`, main.py sha256 byte-identical) and exercised via live MCP calls: all 6 new tools, the 3 signature-changed tools and a regression sample, including a disposable host create → update → sync → delete cycle. Local gates: 338 tools, 0 duplicates, tier counts 159 / 289 / 338 match, `regenerate_all_docs.py --check` exit 0 (longest description 460 chars), pytest 1016 passed, static_preflight clean.
+
+### What's new
+- `npg_precheck_proxy_host` — preview what creating a web host with these names and this backend would meet (changes nothing): `names[].taken_by`, `https.method` (existing|web|dns|self_signed|none), `backend.answers`.
+- `npg_get_proxy_host_monitor` / `npg_update_proxy_host_monitor` — read and toggle per-host backend outage watching (`alerts` is required upstream; web hosts are watched by default, TCP/UDP hosts are not).
+- `npg_get_dashboard_attention` — one call for what needs attention now: `down_hosts[]`, certificates expiring within 14 days or with a failed renewal, blocks, `backup_failed`, `monitoring`.
+- `npg_check_block` — ask why an address is blocked at a host, judged from its rendered nginx config plus blocks from the last 24 h (`checks[]` + `recent[]`); needs `host` and/or `ip`.
+- `npg_enable_proxy_host_https` — turn HTTPS on for an existing web host, or retry after a certificate failed (`auto_https` for an existing host); `dns_provider_id` switches to DNS-01.
+
+### Breaking changes
+- **`npg_test_waf_pattern` parameter order changed** — `attack_type` is now the first positional parameter and `target_url` is optional (callers passing positionals in the old `target_url, attack_type` order must switch to keyword arguments). `npg_test_waf_all_patterns` accepts `target_url` optionally instead of requiring it.
+- **The surfaced tool set grew 332 → 338** and the tier counts moved to read 159 / standard 289 / full 338; all 6 new tools follow the existing naming conventions, so `npg_check_block` and `npg_get_dashboard_attention` / `npg_get_proxy_host_monitor` are in the `read` tier.
+
 ## [1.26.2] - 2026-12-25
 
 ### What changed
