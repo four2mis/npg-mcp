@@ -19,7 +19,7 @@ info:
     - `X-RateLimit-Remaining`: Remaining requests
     - `X-RateLimit-Reset`: Window reset time
 
-  version: 2.76.0
+  version: 2.79.0
   contact:
     name: Nginx Proxy Guard Support
     url: https://github.com/svrforum/nginxproxyguard
@@ -375,7 +375,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           description: |
-            Domain already exists, or a stream listener (host/port/protocol)
+            Domain already exists on another proxy host or on a redirect
+            host (upper and lower case are the same), or a stream listener (host/port/protocol)
             conflicts with another host. Or `code` is `nginx_reload_rejected`:
             the host is saved, but the running nginx refused to load it;
             `id` is the saved host's id and `details` nginx's message.
@@ -383,6 +384,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /proxy-hosts/precheck:
+    post:
+      tags: [Proxy Hosts]
+      summary: Check a web host before it is created
+      description: |
+        What creating a web host with these names and this backend would meet:
+        whether a name is taken, how the host would get HTTPS with
+        `auto_https`, and whether the backend answers. Changes nothing. Requires
+        the `proxy:write` scope when called with an API token.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                domain_names:
+                  type: array
+                  items: { type: string }
+                  maxItems: 20
+                backend:
+                  type: string
+                  description: "`[http://|https://]host[:port]`. Without a scheme both are tried."
+      responses:
+        '200':
+          description: The result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyHostPrecheck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /proxy-hosts/groups:
     get:
       tags: [Proxy Hosts]
@@ -1326,6 +1361,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Dashboard'
+  /dashboard/attention:
+    get:
+      tags: [Settings]
+      summary: What needs attention now
+      description: |
+        Hosts whose backend does not answer, certificates in use that expire
+        within 14 days or failed their last renewal, a last hour with far more
+        blocked requests than usual, and a failed automatic backup. All empty
+        means nothing to do; `monitoring` is false while the host monitor is
+        switched off, has just started or cannot check. Certificates and the backup are left
+        out for a caller without certificate:read or backup:read.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: What needs attention
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proxy_down: { type: string, format: date-time, description: nginx does not run since then, so no site answers }
+                  down_hosts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        proxy_host_id: { type: string }
+                        domain: { type: string }
+                        backend: { type: string, description: Left out without proxy:read }
+                        reason: { type: string, enum: [backend_connect, backend_gateway] }
+                        since: { type: string, format: date-time }
+                  certificates:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        domain: { type: string }
+                        expires_at: { type: string, format: date-time }
+                        failed: { type: boolean }
+                  blocks:
+                    type: object
+                    properties:
+                      last_hour: { type: integer }
+                      usual: { type: integer }
+                  backup_failed: { type: string, format: date-time }
+                  monitoring: { type: boolean }
+  /proxy-hosts/{proxyHostId}/monitor:
+    parameters:
+      - name: proxyHostId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Proxy Hosts]
+      summary: Whether the host's backend answers
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The monitor's state for the host
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostMonitor'
+        '404':
+          description: No such proxy host
+    put:
+      tags: [Proxy Hosts]
+      summary: Watch the host for outages, or leave it alone
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alerts]
+              properties:
+                alerts: { type: boolean }
+      responses:
+        '200':
+          description: The monitor's state for the host
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostMonitor'
+        '400':
+          description: alerts is missing
+        '404':
+          description: No such proxy host
   /traffic/summary:
     get:
       tags: [Traffic]
@@ -2525,7 +2653,8 @@ paths:
       summary: Test DNS provider credentials
       description: |
         Validates a credential set without storing it — the body is the *create*
-        payload, not a provider id, so this can be called before the provider exists.
+        payload, so this can be called before the provider exists. A body with only
+        the `id` of a provider tests the credentials stored for it.
       security:
         - BearerAuth: []
       requestBody:
@@ -2533,7 +2662,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateDNSProvider'
+              oneOf:
+                - $ref: '#/components/schemas/CreateDNSProvider'
+                - type: object
+                  required: [id]
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
       responses:
         '200':
           description: Credentials valid
@@ -2570,10 +2706,11 @@ paths:
           description: |
             Keeps the redirects whose source domains or target contain this text,
             case-insensitively. The target is matched as the list shows it,
-            `scheme://domain/path` with `auto` shown as `https`. `%`, `_` and `\`
-            are matched literally. Surrounding spaces are ignored; the total and
-            page count describe the matches. More than 255 characters, a control
-            character or text that is not UTF-8 is a 400.
+            `scheme://domain/path` with `auto` shown as `http(s)`; `https` finds
+            such a target too. `%`, `_` and `\` are matched literally. Surrounding
+            spaces are ignored; the total and page count describe the matches. More
+            than 255 characters, a control character or text that is not UTF-8 is a
+            400.
           schema:
             type: string
             maxLength: 255
@@ -2623,6 +2760,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RedirectHost'
+        '409':
+          description: Another host that is on answers to one of the domains
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '400':
           description: domain_names empty or forward_domain_name missing
   /redirect-hosts/{id}:
@@ -5122,8 +5265,8 @@ paths:
       description: |
         Deletes the settings row and inserts a fresh one, so every global nginx
         setting reverts to its database column default. Then regenerates
-        `nginx.conf`, all proxy host configs and all enabled redirect host
-        configs and reloads nginx. Takes no request body.
+        `nginx.conf`, the default server, all proxy host configs and all
+        enabled redirect host configs and reloads nginx. Takes no request body.
 
         Failures in any of those regeneration steps are logged, not returned —
         a 200 means the database was reset, not that nginx necessarily reloaded
@@ -5178,7 +5321,8 @@ paths:
         connections, `multi_accept`, `sendfile`, `tcp_nopush`, `tcp_nodelay`,
         keepalive timeout and requests, `server_tokens`, gzip enabled and
         compression level, brotli enabled and compression level, `ssl_protocols`,
-        `ssl_prefer_server_ciphers` and `ssl_ecdh_curve`. Every other setting
+        `ssl_ecdh_curve`, and `ssl_prefer_server_ciphers` when the preset turns
+        it on. Every other setting
         keeps its current value — including fields the preset table itself
         defines (`use_epoll`, the proxy buffer sizes, the `open_file_cache`
         group, `gzip_min_length`, `brotli_static`, `client_max_body_size`, the
@@ -7580,7 +7724,8 @@ paths:
         Multipart upload of a `.tar.gz` produced by this system. The file is stored as a
         new backup row (backup_type "uploaded"), its SHA-256 recorded, and the restore
         runs synchronously before the response is written. Returns 206 when the restore
-        was partial.
+        was partial. The API has no size limit of its own; the panel's nginx accepts
+        up to 2 GB.
       security:
         - BearerAuth: []
       requestBody:
@@ -8075,6 +8220,46 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IPBanHistoryListResponse'
+
+  /block-check:
+    get:
+      tags: [Security]
+      summary: Why an address is blocked at a host
+      description: |
+        The settings that stop the address at the host now, judged from the
+        data its nginx config is rendered from, and what was blocked for it
+        in the last 24 hours. What depends on the request itself (WAF, bots,
+        exploits, paths, rate) appears only among the recent blocks.
+
+        Without `ip`, the addresses blocked at the host lately; without
+        `host`, the domains the address was blocked at. One of the two is
+        needed. Requires the
+        waf:read permission. The blocked requests and addresses are left out
+        without logs:read (`logs_hidden`), and the names and rules of access
+        lists without access:read.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: host
+          in: query
+          description: The domain the visitor opened
+          schema:
+            type: string
+          example: app.example.com
+        - name: ip
+          in: query
+          schema:
+            type: string
+          example: 192.0.2.10
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockCheckResult'
+        '400':
+          description: Neither host nor address, or a malformed address
 
   /banned-ips/stats/ip/{ip}:
     get:
@@ -9157,6 +9342,62 @@ paths:
                 $ref: '#/components/schemas/ProxyHostTestResult'
         '404':
           $ref: '#/components/responses/NotFound'
+  /proxy-hosts/{id}/https:
+    post:
+      tags: [Proxy Hosts]
+      summary: Turn HTTPS on, or try again
+      description: |
+        Gets HTTPS for a web host that has none, the way `auto_https` does on
+        creation, or orders again after a certificate could not be obtained.
+        The answer comes before the certificate; see `https` of the host.
+        Requires the `proxy:write` scope, and `certificate:write` when a new
+        certificate has to be ordered.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dns_provider_id:
+                  type: string
+                  format: uuid
+                  description: Check the names through this DNS provider instead of over port 80.
+      responses:
+        '200':
+          description: The host
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyHost'
+        '400':
+          description: |
+            No certificate is possible; `code` says why (`not_public`,
+            `needs_dns_provider`, `private_address`), or a TCP/UDP host.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: A new certificate is needed and the caller may not order one (`code` `needs_permission`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Saved, but the running nginx refused to load it (`nginx_reload_rejected`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /proxy-hosts/{id}/clone:
     post:
       tags: [Proxy Hosts]
@@ -9446,10 +9687,12 @@ paths:
         disabled (self-signed certificates) and redirects not followed; only the
         first 1 KiB of the response body is read and discarded.
 
-        `blocked` is true when the response status is 403, 406 or 429. A transport
-        error is also reported as blocked, with `status_code` 0 and
-        " (Connection failed - possibly blocked)" appended to `description` — that
-        case still returns 200, not 5xx.
+        With `host_header` and no `target_url` the request goes to NPG's own nginx,
+        over HTTPS when it has a certificate for that name.
+
+        `blocked` is true when the response status is 403, 406 or 429. When nobody
+        answered, `error` says why, `status_code` is 0 and `blocked` false; the
+        response is still 200, not 5xx. Before 2.79.0 this was reported as blocked.
 
         Requires the `waf:read` scope when called with an API token: this endpoint
         reads no data but does make NPG originate traffic.
@@ -9470,8 +9713,8 @@ paths:
                 $ref: '#/components/schemas/WAFTestResult'
         '400':
           description: |
-            Body did not decode, `target_url` was empty, `target_url` did not parse
-            as a URL, or `attack_type` is not one of the twelve pattern ids.
+            Body did not decode, `target_url` and `host_header` were both empty,
+            `target_url` did not parse as a URL, or `attack_type` is not one of the twelve pattern ids.
           content:
             application/json:
               schema:
@@ -9492,11 +9735,10 @@ paths:
         timeout each, TLS verification off, redirects not followed). There is no
         `attack_type` in the body — the whole catalogue is used.
 
-        Two differences from the single test: results are produced by iterating a Go
-        map, so the array order is **not** stable between calls, and a transport
-        failure sets `status_code` 0 and `blocked` true without appending anything to
-        `description`. A pattern whose request object cannot be constructed is
-        skipped, so the array can be shorter than twelve entries.
+        The results are sorted by `attack_type`. When nobody answers the first one,
+        the others are not sent and carry the same `error`. A pattern whose request
+        object cannot be constructed is skipped, so the array can be shorter than
+        twelve entries.
       security:
         - BearerAuth: []
       requestBody:
@@ -9507,7 +9749,7 @@ paths:
               $ref: '#/components/schemas/WAFTestAllRequest'
       responses:
         '200':
-          description: One result per pattern, in non-deterministic order
+          description: One result per pattern
           content:
             application/json:
               schema:
@@ -9515,7 +9757,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/WAFTestResult'
         '400':
-          description: Body did not decode, `target_url` was empty, or it did not parse as a URL
+          description: Body did not decode, `target_url` and `host_header` were both empty, or `target_url` did not parse as a URL
           content:
             application/json:
               schema:
@@ -12406,7 +12648,12 @@ components:
           description: "The request field a 400 is about, by its position in the request (access lists: items[2].address; exception lists: allowed_hostnames[1], exception_ips[0], global_trusted_ips[3] for the fourth line, whitelist_ips)."
         code:
           type: string
-          description: "Machine-readable reason, when there is one. nginx_reload_rejected (409): the change is saved, but the running nginx refused to load it; details holds nginx's message. Access list rules (400, with field): hostname_needs_kind, deny_hostname, duplicate_hostname, deny_all_with_hostname, legacy_not_in_list, limit, or the code of a domain name rule. Exception lists (URI block exceptions, priority allow, rate limit exceptions, global trusted list; 400, with field): hostname_in_ip_field (a domain name in an IP field; error names the field that takes it), limit, or the code of a domain name rule. POST /access-lists/{id}/dns-confirm and the exception lists' dns-confirm routes: not_in_list, not_in_review (400); lookup_unavailable, observation_changed (409)."
+          description: "Machine-readable reason, when there is one. nginx_reload_rejected (409): the change is saved, but the running nginx refused to load it; details holds nginx's message. Access list rules (400, with field): hostname_needs_kind, deny_hostname, duplicate_hostname, deny_all_with_hostname, legacy_not_in_list, limit, or the code of a domain name rule. Exception lists (URI block exceptions, priority allow, rate limit exceptions, global trusted list; 400, with field): hostname_in_ip_field (a domain name in an IP field; error names the field that takes it), limit, or the code of a domain name rule. POST /access-lists/{id}/dns-confirm and the exception lists' dns-confirm routes: not_in_list, not_in_review (400); lookup_unavailable, observation_changed (409). Global settings (500): nginx_busy, nginx_config_rejected; the values are stored, nginx keeps its old configuration, and details holds the reason. Proxies in front of NPG (400): proxy_entry_invalid, proxy_entries_too_many, proxy_range_too_wide, proxy_range_everyone, proxy_addresses_too_many. Cloudflare Tunnel (400): locally_managed. GeoIP update (400): license_key_missing, account_id_invalid."
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: "The values in the sentence of a code: entry, prefix, count and max for the proxies in front of NPG."
         id:
           type: string
           format: uuid
@@ -12479,6 +12726,10 @@ components:
           enum: [http, stream]
           default: http
           description: Anything other than `stream` (case-insensitive) is normalised to `http`.
+        https:
+          allOf:
+            - $ref: '#/components/schemas/HostHTTPS'
+          readOnly: true
         domain_names:
           type: array
           items:
@@ -12791,6 +13042,16 @@ components:
         stream_proxy_timeout:
           type: integer
           default: 0
+        auto_https:
+          type: boolean
+          default: false
+          description: |
+            Web hosts only: the host gets HTTPS by itself, with a certificate
+            that covers its names or with a new one that is obtained after the
+            host is saved (HTTP until then, see ProxyHost.https). When no
+            certificate is possible, or the caller may not order one
+            (`certificate:write`), the host is created with HTTP. Not together
+            with ssl_enabled or certificate_id. An instruction: it is not stored.
         ssl_enabled:
           type: boolean
           default: false
@@ -13089,6 +13350,9 @@ components:
           format: date-time
         dns_provider:
           $ref: '#/components/schemas/DNSProvider'
+        test:
+          type: boolean
+          description: Issued by Let's Encrypt's test service, which browsers do not trust. Absent otherwise.
     RateLimit:
       type: object
       description: A proxy host's own rate-limit row. This is the stored row, not the value in force after global-default resolution.
@@ -14327,8 +14591,10 @@ components:
             and `challenge_mode` on cloud-provider blocking.
         page_title:
           type: string
+          description: Shown on the CAPTCHA page as it is, in every language. Empty, or a default nobody changed, leaves the page's own title in the visitor's language.
         page_message:
           type: string
+          description: Shown above the CAPTCHA, by the same rule as `page_title`.
         theme:
           type: string
           enum: [light, dark]
@@ -15345,6 +15611,13 @@ components:
         catchall_detail:
           type: string
           description: Operator-readable explanation for conflict/invalid_remote/unreachable
+        catchall_code:
+          type: string
+          enum: [locally_managed, cleanup_no_credentials, cleanup_failed, last_rule_foreign, last_rule_hostname, last_rule_unreadable]
+          description: Names the reason in `catchall_detail`; omitted for a detail without a code
+        catchall_value:
+          type: string
+          description: What the code is about, such as the service of a foreign last rule or an error; omitted when there is nothing to name
     GlobalURIBlock:
       type: object
       description: |
@@ -16092,6 +16365,8 @@ components:
             - disk.space_recovered
             - dns_entry.review
             - dns_entry.apply_failed
+            - host.down
+            - host.recovered
         severity:
           type: string
           enum: [error, warning, info]
@@ -17282,6 +17557,18 @@ components:
             needs_renewal:
               type: boolean
               description: True when days_until_expiry is 30 or less (including negatives)
+            error_code:
+              type: string
+              description: >-
+                Why no certificate was obtained, read from error_message:
+                rate_limited, caa, dns_provider, private_address, dns_missing,
+                front_https, unreachable, blocked, wrong_server, not_allowed,
+                interrupted, authority_unreachable or other. Absent without an
+                error.
+            next_retry:
+              type: string
+              format: date-time
+              description: When a certificate that was never issued is ordered again by itself. Absent when it is not.
     CertificateListResponse:
       type: object
       properties:
@@ -17956,6 +18243,100 @@ components:
           type: string
         count:
           type: integer
+    HostMonitor:
+      type: object
+      properties:
+        proxy_host_id: { type: string }
+        alerts:
+          type: boolean
+          description: >-
+            Whether the host is checked. Web hosts are unless switched off, TCP
+            hosts are not unless switched on.
+        watched:
+          type: boolean
+          description: The monitor has settled on a state
+        down: { type: boolean }
+        reason: { type: string, enum: [backend_connect, backend_gateway] }
+        since: { type: string, format: date-time }
+
+    BlockCheckResult:
+      type: object
+      properties:
+        host: { type: string }
+        host_id: { type: string }
+        host_found: { type: boolean }
+        ip: { type: string }
+        country_code: { type: string }
+        country: { type: string }
+        trusted:
+          type: boolean
+          description: A global trusted IP; no blocking rule applies
+        domain_entries:
+          type: boolean
+          description: A domain entry, which is not looked up here, may let the address in
+        checks:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [banned_ip, filter_subscription, geo_block, cloud_provider_block, cloud_provider_challenge, access_denied, login, maintenance, host_disabled]
+              verdict: { type: string, enum: [blocks, challenges, login] }
+              ban_id: { type: string }
+              ban_global: { type: boolean }
+              reason: { type: string }
+              expires_at: { type: string, format: date-time }
+              source_id: { type: string }
+              source_name: { type: string }
+              matched: { type: string }
+              mode: { type: string, enum: [whitelist, blacklist] }
+        recent:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                description: >-
+                  waf, unrecorded (a 403 without a recorded reason),
+                  filter_subscription_ua (a subscribed User-Agent list, named in
+                  rule_message, with its entry in target) or a block_reason of
+                  the logs
+              rule_id: { type: integer }
+              rule_message: { type: string }
+              target:
+                type: string
+                description: Where the WAF rule found it, such as ARGS:content
+              excepted:
+                type: boolean
+                description: The rule has since been switched off for such a request
+              count: { type: integer }
+              last_seen: { type: string, format: date-time }
+              last_uri: { type: string }
+              log_id: { type: string }
+              log_created_at: { type: string, format: date-time }
+        clients:
+          type: array
+          items:
+            type: object
+            properties:
+              ip: { type: string }
+              count: { type: integer }
+              last_seen: { type: string, format: date-time }
+        hosts:
+          type: array
+          items:
+            type: object
+            properties:
+              host: { type: string }
+              count: { type: integer }
+              last_seen: { type: string, format: date-time }
+        window_hours: { type: integer }
+        logs_hidden:
+          type: boolean
+          description: The caller may not read logs, so recent and clients are empty
+
     BannedIPStats:
       type: object
       description: |
@@ -18774,6 +19155,12 @@ components:
             type: string
           minItems: 1
           description: New domain names (or stream labels) for the clone.
+        auto_https:
+          type: boolean
+          description: |
+            The clone gets HTTPS by itself, as `auto_https` does for a new host.
+            Not together with certificate_id or cert_provider, and only for web
+            hosts. The redirect from HTTP is copied from a source that has HTTPS.
         certificate_id:
           type: string
           format: uuid
@@ -18822,6 +19209,77 @@ components:
         count:
           type: integer
       required: [name, count]
+    HostHTTPS:
+      type: object
+      description: How a web host's HTTPS stands. Absent while ssl_enabled is false.
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [active, waiting, failed]
+          description: "`waiting`: the certificate is being obtained and the site answers over HTTP. `failed`: it could not be obtained."
+        expires_at: { type: string, format: date-time }
+        self_signed: { type: boolean }
+        test: { type: boolean, description: From Let's Encrypt's test service; browsers warn. }
+        redirect_pending: { type: boolean, description: 'Whether visitors are sent from HTTP to HTTPS is still open. NPG decides once the certificate is there and every name has a public DNS record.' }
+        code:
+          type: string
+          enum: [rate_limited, caa, dns_provider, dns_missing, private_address, front_https, unreachable, blocked, wrong_server, not_allowed, interrupted, authority_unreachable, no_certificate, other]
+          description: Why it failed, or `dns_missing` while it waits for the name to appear in DNS.
+        message: { type: string, description: The certificate authority's own words. }
+        next_retry: { type: string, format: date-time, description: When it is tried again by itself. }
+      description: |
+        `expires_at`, `self_signed`, `test`, `message` and `next_retry` are left out without `certificate:read`.
+    ProxyHostPrecheck:
+      type: object
+      required: [names]
+      properties:
+        names:
+          type: array
+          items:
+            type: object
+            required: [name, valid]
+            properties:
+              name: { type: string }
+              valid: { type: boolean }
+              taken_by:
+                type: object
+                description: The host that already answers to the name.
+                properties:
+                  kind: { type: string, enum: [proxy, redirect] }
+                  id: { type: string }
+              resolves:
+                type: boolean
+                description: Whether public DNS has an address for the name. Absent when unknown.
+        https:
+          type: object
+          description: How the host would get HTTPS with auto_https.
+          required: [method]
+          properties:
+            method: { type: string, enum: [existing, web, dns, self_signed, none] }
+            reason: { type: string, enum: [not_public, needs_dns_provider, private_address, needs_permission] }
+            certificate:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string }
+                expires_at: { type: string, format: date-time }
+            dns_provider:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string }
+            tunnel: { type: boolean }
+            staging: { type: boolean }
+        backend:
+          type: object
+          required: [scheme, host, port, valid, answers]
+          properties:
+            scheme: { type: string }
+            host: { type: string }
+            port: { type: integer }
+            valid: { type: boolean }
+            answers: { type: boolean }
     ProxyHostGroups:
       type: object
       properties:
@@ -19598,12 +20056,11 @@ components:
       type: object
       description: |
         Body for a single WAF self-test. Depending on the pattern, the payload is
-        appended to the URL path, appended as a query string, or sent as a request
-        header — the caller does not choose.
+        sent as a query string or as a request header; the caller does not choose.
       properties:
         target_url:
           type: string
-          description: Base URL the payload is appended to. Required; an empty value is rejected with 400.
+          description: Base URL the payload is appended to. May be left out with host_header, which then asks NPG's own nginx.
         attack_type:
           type: string
           description: Id of a built-in pattern. Anything else is rejected with 400.
@@ -19632,7 +20089,7 @@ components:
       properties:
         target_url:
           type: string
-          description: Base URL every payload is appended to. Required; an empty value is rejected with 400.
+          description: Base URL every payload is appended to. May be left out with host_header, which then asks NPG's own nginx.
         host_header:
           type: string
           description: Overrides the outbound Host header for every request in the sweep.
@@ -19645,20 +20102,27 @@ components:
           description: Pattern id that produced this result.
         test_url:
           type: string
-          description: URL actually requested, including any appended path or query payload.
+          description: URL actually requested, including the query payload.
         status_code:
           type: integer
           description: Upstream response status, or 0 when the request never completed.
         blocked:
           type: boolean
-          description: True for status 403, 406 or 429, and also true when the connection failed.
+          description: True for status 403, 406 or 429.
+        error:
+          type: string
+          description: Why the test says nothing about the WAF. Absent otherwise.
+        code:
+          type: string
+          enum: [no_answer, refuses_anyway]
+          description: With `error`, no answer came, or the site refuses a harmless request from NPG as well.
         response_time_ms:
           type: integer
           format: int64
           description: Wall-clock time of the outbound request in milliseconds, measured even on failure.
         description:
           type: string
-          description: The pattern's description. On /waf-test/test only, " (Connection failed - possibly blocked)" is appended when the request errored.
+          description: The pattern's description.
     URIBlockWithHost:
       type: object
       description: A host's URI block configuration with its proxy host's identity attached, as returned by GET /uri-blocks.

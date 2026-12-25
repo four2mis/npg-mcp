@@ -144,3 +144,26 @@ class TestCloneProxyHostCertParams:
         res = _run(main_mod.npg_clone_proxy_host(host_id=UUID, domain_names=[]))
         assert res["success"] is False
         assert recording.calls == []
+
+    def test_auto_https_sent_alone(self, recording):
+        _run(
+            main_mod.npg_clone_proxy_host(
+                host_id=UUID, domain_names=["c.example.com"], auto_https=True
+            )
+        )
+        _, body = _last(recording, "POST")
+        assert body == {"domain_names": ["c.example.com"], "auto_https": True}
+
+    def test_auto_https_rejected_with_cert_params_client_side(self, recording):
+        for kwargs in ({"certificate_id": UUID}, {"cert_provider": "selfsigned"}):
+            res = _run(
+                main_mod.npg_clone_proxy_host(
+                    host_id=UUID,
+                    domain_names=["c.example.com"],
+                    auto_https=True,
+                    **kwargs,
+                )
+            )
+            assert res["success"] is False
+            assert "auto_https cannot be combined" in res["error"]
+        assert recording.calls == []

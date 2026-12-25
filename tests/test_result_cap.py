@@ -288,16 +288,20 @@ def _call(name: str, arguments: dict):
 class TestInstrumentation:
     def test_tool_count_and_read_tier_unchanged(self):
         names = toolsets._discover_tool_names()
-        assert len(names) == 332
+        assert len(names) == 338
         # 148 → 152: pure-GET bulk reads admitted by _READ_TIER_ALLOWLIST, plus
         # the two maintenance GETs added with NPG 2.74.0.
         # 152 → 153 / 331 → 332: npg_get_global_defaults_usage (NPG 2.75.0).
         # 153 → 156: three pure-GET tools admitted via _READ_TIER_ALLOWLIST
         # (npg_export_proxy_host, npg_match_filter_subscriptions,
         # npg_system_self_check).
-        assert len(toolsets.tier_allowed(names, "read")) == 156
-        assert len(toolsets.tier_allowed(names, "standard")) == 283
-        assert len(toolsets.tier_allowed(names, "full")) == 332
+        # 156 → 159 / 283 → 289 / 332 → 338: NPG 2.79.0 sync — three read-tier
+        # tools (npg_get_dashboard_attention, npg_get_proxy_host_monitor,
+        # npg_check_block) plus three standard-tier ones (precheck, monitor PUT,
+        # enable https).
+        assert len(toolsets.tier_allowed(names, "read")) == 159
+        assert len(toolsets.tier_allowed(names, "standard")) == 289
+        assert len(toolsets.tier_allowed(names, "full")) == 338
 
     def test_cap_applies_end_to_end_and_expand_lifts_it(self, monkeypatch, small_cap):
         monkeypatch.setattr(main_mod, "_get_client", lambda: _HugeListClient())
@@ -386,7 +390,8 @@ class TestInstrumentation:
             if getattr(tool.fn, resultcap._WRAPPED_ATTR, False)
         }
         # 155 → 156: npg_get_global_defaults_usage declares expand (NPG 2.75.0).
-        assert len(wrapped_once) == 156
+        # 156 → 159: the three read-tier tools added with NPG 2.79.0.
+        assert len(wrapped_once) == 159
         assert resultcap.instrument_tools(main_mod.mcp) == 0
         wrapped_twice = {
             tool.name

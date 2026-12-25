@@ -363,10 +363,10 @@ class TestDerivedDestructiveTools:
         assert (
             len(tier_allowed(all_tools, "standard"))
             == len(all_tools) - len(DESTRUCTIVE_TOOLS)
-            == 283
+            == 289
         )
-        # Live surface guardrail (current HEAD): 332 tools, 49 destructive.
-        assert len(all_tools) == 332
+        # Live surface guardrail (current HEAD): 338 tools, 49 destructive.
+        assert len(all_tools) == 338
         assert len(DESTRUCTIVE_TOOLS) == 49
 
     def test_destructive_count_49_exact(self):
@@ -377,7 +377,7 @@ class TestDerivedDestructiveTools:
         from npg_mcp.toolsets import _discover_tool_names
 
         all_tools = _discover_tool_names()
-        assert len(tier_allowed(all_tools, "standard")) == 283
+        assert len(tier_allowed(all_tools, "standard")) == 289
         # 148 → 152: the two pure-GET bulk reads admitted via
         # _READ_TIER_ALLOWLIST (npg_bulk_get_proxy_host_full,
         # npg_bulk_export_proxy_hosts) plus the two 2.74.0 maintenance GETs.
@@ -385,8 +385,10 @@ class TestDerivedDestructiveTools:
         # 153 → 156: three pure-GET tools admitted via _READ_TIER_ALLOWLIST
         # (npg_export_proxy_host, npg_match_filter_subscriptions,
         # npg_system_self_check).
-        assert len(tier_allowed(all_tools, "read")) == 156
-        assert len(tier_allowed(all_tools, "full")) == 332
+        # 156 → 159: NPG 2.79.0 sync (npg_get_dashboard_attention,
+        # npg_get_proxy_host_monitor, npg_check_block).
+        assert len(tier_allowed(all_tools, "read")) == 159
+        assert len(tier_allowed(all_tools, "full")) == 338
 
     def test_read_tier_has_no_mutating_verbs(self):
         """The read tier's contract: every exposed tool only issues GETs.
@@ -470,7 +472,7 @@ class TestToolAnnotations:
         from npg_mcp.toolsets import _discover_tool_names
 
         all_tools = _discover_tool_names()
-        assert len(all_tools) == 332
+        assert len(all_tools) == 338
         missing = sorted(n for n in all_tools if annotations_for(n) is None)
         assert missing == []
 
@@ -576,7 +578,7 @@ class TestToolAnnotations:
 
     def test_annotations_reach_served_tools_list(self):
         served = self._served()
-        assert len(served) == 332
+        assert len(served) == 338
         assert [n for n, t in served.items() if t.annotations is None] == []
         for name, tool in served.items():
             expected = _hints(annotations_for(name))
@@ -598,8 +600,8 @@ class TestToolAnnotations:
     def test_annotate_tools_is_idempotent(self):
         import npg_mcp.main as main_mod
 
-        assert annotate_tools(main_mod.mcp) == 332
-        assert annotate_tools(main_mod.mcp) == 332
+        assert annotate_tools(main_mod.mcp) == 338
+        assert annotate_tools(main_mod.mcp) == 338
 
     def test_annotate_tools_never_raises_on_broken_tool_manager(self):
         class Broken:

@@ -1424,6 +1424,63 @@ async def npg_get_proxy_host_by_domain(domain: str, expand: bool = False) -> dic
     except Exception as e:
         return _error_result(e)
 
+@mcp.tool(name="npg_precheck_proxy_host", description="PREVIEW what creating a web host with these names and this backend would meet — changes nothing. REQUIRED: domain_names (<=20), backend '[http://|https://]host[:port]' (no scheme tries both). Returns names[] (valid, taken_by, resolves), https.method (existing|web|dns|self_signed|none) and backend.answers. Next: npg_create_proxy_host / npg_enable_proxy_host_https.")
+async def npg_precheck_proxy_host(domain_names: list[str], backend: str) -> dict:
+    try:
+        _validate_required("domain_names", domain_names)
+        _validate_required("backend", backend)
+        c = _get_client()
+        data = await _api(
+            c.post,
+            "/api/v1/proxy-hosts/precheck",
+            {"domain_names": domain_names, "backend": backend},
+        )
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_get_proxy_host_monitor", description="GET whether a proxy host's backend answers. REQUIRED: host_id. Returns proxy_host_id, alerts, watched, down, reason (backend_connect|backend_gateway), since. Switch watching with npg_update_proxy_host_monitor; fleet-wide view with npg_get_dashboard_attention. expand=true lifts the result cap.")
+async def npg_get_proxy_host_monitor(host_id: str | int, expand: bool = False) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        c = _get_client()
+        data = await _api(c.get, f"/api/v1/proxy-hosts/{_id_path(host_id)}/monitor")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_update_proxy_host_monitor", description="WATCH a proxy host's backend for outages, or leave it alone. REQUIRED: host_id, alerts (required upstream — omitting it is HTTP 400). alerts=true checks the host and feeds npg_get_dashboard_attention; false stops watching. Returns the monitor state. Web hosts are watched by default, TCP/UDP hosts are not.")
+async def npg_update_proxy_host_monitor(host_id: str | int, alerts: bool) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        if not isinstance(alerts, bool):
+            raise ValueError(f"alerts must be a boolean (got: {alerts!r})")
+        c = _get_client()
+        data = await _api(
+            c.put,
+            f"/api/v1/proxy-hosts/{_id_path(host_id)}/monitor",
+            {"alerts": alerts},
+        )
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_enable_proxy_host_https", description="TURN HTTPS on for a web host that has none, or retry after a certificate failed — auto_https for an existing host. REQUIRED: host_id. dns_provider_id checks the names through that provider (DNS-01) instead of port 80. Answers before the certificate; poll npg_get_proxy_host https (active|waiting|failed). 400 code: not_public|needs_dns_provider|private_address; 403 needs certificate:write.")
+async def npg_enable_proxy_host_https(host_id: str | int, dns_provider_id: str | None = None) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        body: dict = {}
+        if dns_provider_id is not None:
+            _validate_id("dns_provider_id", dns_provider_id)
+            body["dns_provider_id"] = _id_str(dns_provider_id)
+        c = _get_client()
+        data = await _api(
+            c.post, f"/api/v1/proxy-hosts/{_id_path(host_id)}/https", body
+        )
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
 _PROXY_HOST_SECTION_NAMES = (
     "host",
     "rate_limit",
@@ -2097,7 +2154,7 @@ async def npg_get_proxy_hosts_diagnosis(
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_create_proxy_host", description="CREATE a reverse proxy. REQUIRED: domain_names, forward_host, forward_port. Omitted fields inherit global defaults; hardcoded true: enabled, ssl_forced, ssl_http2, block_exploits, waf_use_global; proxy_type='http'. Also: tags (<=10, lowercased, <=32 chars, alnum/._-), ssl (ssl_http3), cache, timeouts, buffering, access, auth, ddns, stream_*; WAF tuning when waf_use_global=false: waf_mode (detection|blocking), waf_paranoia_level, waf_anomaly_threshold.")
+@mcp.tool(name="npg_create_proxy_host", description="CREATE a reverse proxy. REQUIRED: domain_names, forward_host, forward_port. Omitted fields inherit global defaults; hardcoded true: enabled, ssl_forced, ssl_http2, block_exploits, waf_use_global; proxy_type='http'. auto_https=true gets HTTPS by itself (web host only): ssl_enabled is dropped from the body, ssl_cert_id rejected (upstream 400); poll get https. Also: tags, ssl_http3, cache, timeouts, buffering, access, auth, ddns, stream_*.")
 async def npg_create_proxy_host(
     domain_names: list[str],
     forward_host: str,
@@ -2146,11 +2203,26 @@ async def npg_create_proxy_host(
     stream_send_proxy_protocol: bool | None = None,
     stream_proxy_connect_timeout: int | None = None,
     stream_proxy_timeout: int | None = None,
+    auto_https: bool | None = None,
 ) -> dict:
     try:
         _validate_required("domain_names", domain_names)
         _validate_required("forward_host", forward_host)
         _validate_required("forward_port", forward_port)
+        # auto_https is upstream's "get HTTPS by itself" instruction and is NOT
+        # storable: the API answers 400 when it is combined with ssl_enabled or
+        # certificate_id. ssl_enabled defaults to True in this tool, so that
+        # hardcoded default must be dropped from the body whenever the caller
+        # asks for auto_https (otherwise every auto_https call would 400);
+        # an explicit ssl_cert_id is a caller mistake and is rejected locally.
+        if auto_https:
+            if ssl_cert_id is not None:
+                raise ValueError(
+                    "auto_https cannot be combined with ssl_cert_id "
+                    "(upstream 400: auto_https cannot be combined with "
+                    "ssl_enabled or certificate_id)"
+                )
+            ssl_enabled = None  # type: ignore[assignment]
         c = _get_client()
         body = _build_body(
             locals(),
@@ -2159,6 +2231,7 @@ async def npg_create_proxy_host(
                 "forward_host": "forward_host",
                 "forward_port": "forward_port",
                 "forward_scheme": "forward_scheme",
+                "auto_https": "auto_https",
                 "waf_enabled": "waf_enabled",
                 "ssl_enabled": "ssl_enabled",
                 "ssl_forced": "ssl_force_https",
@@ -2402,13 +2475,14 @@ async def npg_sync_proxy_hosts() -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider the clone is SSL-disabled and an Authelia/Authentik source fails HTTP 409. certificate_id reuses a cert (ssl_force_https copied); cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); issuance failure non-fatal; ignored on streams.")
+@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider/auto_https the clone is SSL-disabled; an Authelia/Authentik source fails 409. certificate_id reuses a cert; cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); auto_https=true gets HTTPS itself (web only, not with the other two).")
 async def npg_clone_proxy_host(
     host_id: str | int,
     domain_names: list[str],
     certificate_id: str | None = None,
     cert_provider: str | None = None,
     dns_provider_id: str | None = None,
+    auto_https: bool | None = None,
 ) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -2417,10 +2491,20 @@ async def npg_clone_proxy_host(
         # value as letsencrypt, so a typo would silently mint an ACME cert.
         if cert_provider is not None and cert_provider not in ("letsencrypt", "selfsigned"):
             raise ValueError("cert_provider must be one of: letsencrypt, selfsigned")
+        # auto_https picks the certificate itself: upstream answers 400 when it
+        # is combined with certificate_id or cert_provider (ErrAutoHTTPSRequest).
+        if auto_https and (certificate_id is not None or cert_provider is not None):
+            raise ValueError(
+                "auto_https cannot be combined with certificate_id or "
+                "cert_provider (upstream 400: auto_https cannot be combined "
+                "with ssl_enabled or certificate_id)"
+            )
         # Additive-only body: a bare call must stay byte-identical to the
         # pre-feature payload ({"domain_names": [...]} and nothing else), so
         # omitted certificate params are never sent as null/"".
         body: dict = {"domain_names": domain_names}
+        if auto_https is not None:
+            body["auto_https"] = auto_https
         if certificate_id is not None:
             _validate_id("certificate_id", certificate_id)
             body["certificate_id"] = _id_str(certificate_id)
@@ -3505,7 +3589,7 @@ async def npg_get_redirect_host(host_id: str | int, expand: bool = False) -> dic
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_create_redirect_host", description="CREATE a redirect host. REQUIRED: domain_names, forward_domain_name. Optional: forward_scheme (auto/http/https, default auto), forward_path (appended to target), preserve_path (default True), redirect_code (301/302/307/308, default 301), ssl_enabled, ssl_cert_id (uuid), ssl_force_https, enabled, block_exploits (omit = instance default). Verify with npg_get_redirect_host.")
+@mcp.tool(name="npg_create_redirect_host", description="CREATE a redirect host. REQUIRED: domain_names, forward_domain_name. Optional: forward_scheme (auto/http/https, default auto), forward_path (appended to target), preserve_path (default True), redirect_code (301/302/307/308, default 301), ssl_enabled, ssl_cert_id (uuid), ssl_force_https, enabled, block_exploits. 409 when a proxy or redirect host already answers to one of the domains (case-insensitive). Verify with npg_get_redirect_host.")
 async def npg_create_redirect_host(
     domain_names: list[str],
     forward_domain_name: str,
@@ -3979,6 +4063,15 @@ async def npg_get_dashboard_geoip_stats(hours: int | None = None, expand: bool =
     except Exception as e:
         return _error_result(e)
 
+@mcp.tool(name="npg_get_dashboard_attention", description="GET what needs attention now: proxy_down, down_hosts[] (reason backend_connect|backend_gateway), certificates expiring within 14 days or with a failed renewal, blocks (last hour vs usual), backup_failed. monitoring=false while the host monitor is off, just started or cannot check. Certificates and the backup are left out without certificate:read / backup:read. expand=true lifts the result cap.")
+async def npg_get_dashboard_attention(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/dashboard/attention")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
 # Statuses whose page an operator may replace (NPG 2.71.0+). The API rejects
 # anything else with 400 "status must be one of 403, 502, 503, 504" — checking
 # here turns that round-trip into a clear local error.
@@ -4224,9 +4317,29 @@ async def npg_delete_dns_provider(provider_id: str | int) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_test_dns_provider", description="Test DNS provider credentials WITHOUT saving them. REQUIRED: name, provider_type (cloudflare|route53|duckdns|dynu|infomaniak|ionos|manual|ovh), credentials (cloudflare {api_token}; ionos {api_key_prefix, api_key}; route53 {access_key_id, secret_access_key} or {use_default_credentials: true}; infomaniak {username, password}; ovh {application_key, application_secret, consumer_key, endpoint?}). Body is the create payload, NOT a provider id.")
-async def npg_test_dns_provider(name: str, provider_type: str, credentials: dict, is_default: bool | None = None) -> dict:
+@mcp.tool(name="npg_test_dns_provider", description="Test DNS provider credentials. Two modes. STORED: provider_id=<uuid> alone (body {id}) tests that provider's saved credentials. UNSAVED: REQUIRED name, provider_type (cloudflare|route53|duckdns|dynu|infomaniak|ionos|manual|ovh), credentials (cloudflare {api_token}; ionos {api_key_prefix, api_key}; route53 {access_key_id, secret_access_key}; infomaniak {username, password}; ovh {application_key, application_secret, consumer_key}).")
+async def npg_test_dns_provider(name: str | None = None, provider_type: str | None = None, credentials: dict | None = None, is_default: bool | None = None, provider_id: str | None = None) -> dict:
     try:
+        # Stored-provider mode: {"id": <uuid>} alone tests the credentials
+        # already saved for that provider (upstream body is oneOf
+        # [CreateDNSProvider, {id}]). Every other param is pointless there,
+        # and mixing the two shapes is a caller mistake — reject it locally
+        # instead of letting the API pick a branch.
+        if provider_id is not None:
+            _validate_id("provider_id", provider_id)
+            if any(v is not None for v in (name, provider_type, credentials, is_default)):
+                raise ValueError(
+                    "provider_id tests a STORED provider and cannot be "
+                    "combined with name, provider_type, credentials or is_default"
+                )
+            c = _get_client()
+            data = await _api(
+                c.post, "/api/v1/dns-providers/test", {"id": _id_str(provider_id)}
+            )
+            return {"success": True, "data": data}
+        _validate_required("name", name)
+        _validate_required("provider_type", provider_type)
+        _validate_required("credentials", credentials)
         c = _get_client()
         body: dict = {"name": name, "provider_type": provider_type, "credentials": credentials}
         if is_default is not None:
@@ -4496,7 +4609,7 @@ async def npg_get_proxy_host_challenge(host_id: str | int, expand: bool = False)
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_proxy_host_challenge", description="UPDATE CAPTCHA/challenge config for a proxy host (partial — only provided fields change; omitted left as-is). REQUIRED: host_id. Optional: enabled, challenge_type (recaptcha_v2|recaptcha_v3|hcaptcha|turnstile), site_key, secret_key (required for verification — without it every verify is 503), token_validity (sec), min_score (recaptcha_v3), apply_to (bot_filter|geo_restriction|both), page_title, page_message, theme (light|dark).")
+@mcp.tool(name="npg_update_proxy_host_challenge", description="UPDATE CAPTCHA/challenge config for a proxy host (partial — only provided fields change; omitted left as-is). REQUIRED: host_id. Optional: enabled, challenge_type (recaptcha_v2|recaptcha_v3|hcaptcha|turnstile), site_key, secret_key (required for verification — without it every verify is 503), token_validity (sec), min_score (recaptcha_v3), apply_to (bot_filter|geo_restriction|both), page_title + page_message (now rendered, NPG 2.79.0+), theme (light|dark).")
 async def npg_update_proxy_host_challenge(
     host_id: str | int,
     enabled: bool | None = None,
@@ -5330,7 +5443,7 @@ async def npg_list_notification_channels(limit: int | None = None, offset: int |
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_create_notification_channel", description="CREATE a notification channel. REQUIRED: name, channel_type (webhook/discord/telegram). Optional: config (dict: url for webhook/discord; bot_token+chat_id for telegram), events (at least one event or digest_enabled), allow_private_target, digest_enabled, digest_hour (0-23).")
+@mcp.tool(name="npg_create_notification_channel", description="CREATE a notification channel. REQUIRED: name, channel_type (webhook/discord/telegram). Optional: config (dict: url for webhook/discord; bot_token+chat_id for telegram), events (at least one event or digest_enabled; pass-through keys, e.g. cert.renewed, host.down, host.recovered, ip.banned), allow_private_target, digest_enabled, digest_hour (0-23).")
 async def npg_create_notification_channel(name: str, channel_type: str, config: dict | None = None, events: list[str] | None = None, allow_private_target: bool = False, digest_enabled: bool = False, digest_hour: int = 9) -> dict:
     try:
         _validate_required("name", name)
@@ -5346,7 +5459,7 @@ async def npg_create_notification_channel(name: str, channel_type: str, config: 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_notification_channel", description="UPDATE a notification channel (read-modify-write; current channel fetched and merged before PUT). REQUIRED: channel_id. Optional: name, channel_type, config (url/bot_token/chat_id), events, enabled, digest_enabled, digest_hour, allow_private_target, rich_format, language, dashboard_url, template.")
+@mcp.tool(name="npg_update_notification_channel", description="UPDATE a notification channel (read-modify-write; current channel fetched and merged before PUT). REQUIRED: channel_id. Optional: name, channel_type, config (url/bot_token/chat_id), events (e.g. host.down, host.recovered), enabled, digest_enabled, digest_hour, allow_private_target, rich_format, language, dashboard_url, template.")
 async def npg_update_notification_channel(channel_id: str | int, name: str | None = None, channel_type: str | None = None, config: dict | None = None, events: list[str] | None = None, enabled: bool | None = None, digest_enabled: bool | None = None, digest_hour: int | None = None, allow_private_target: bool | None = None, rich_format: bool | None = None, language: str | None = None, dashboard_url: str | None = None, template: str | None = None) -> dict:
     try:
         _validate_id("channel_id", channel_id)
@@ -6433,7 +6546,7 @@ async def npg_download_backup(backup_id: str | int, expand: bool = False) -> dic
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_upload_restore_backup", description="UPLOAD and restore a backup (multipart). REQUIRED: file_content (.tar.gz backup). encoding: 'base64' (default) or 'raw'. Use npg_create_backup + npg_download_backup to get a backup file first. DESTRUCTIVE: replaces current NPG configuration.")
+@mcp.tool(name="npg_upload_restore_backup", description="UPLOAD and restore a backup (multipart). REQUIRED: file_content (.tar.gz backup). encoding: 'base64' (default) or 'raw'. Use npg_create_backup + npg_download_backup to get a backup file first. Panel nginx accepts up to 2 GB (the API sets no limit of its own); HTTP 206 = partial restore. DESTRUCTIVE: replaces current NPG configuration.")
 async def npg_upload_restore_backup(file_content: str, encoding: str = "base64") -> dict:
     try:
         _validate_required("file_content", file_content)
@@ -8074,23 +8187,51 @@ async def npg_get_waf_test_patterns(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_test_waf_pattern", description="Fire one attack payload at a target URL for WAF testing. REQUIRED: target_url, attack_type (attack type name or index).")
-async def npg_test_waf_pattern(target_url: str, attack_type: str) -> dict:
+@mcp.tool(name="npg_test_waf_pattern", description="Fire one attack payload at a URL or at NPG's own nginx. REQUIRED: attack_type (pattern id from npg_get_waf_test_patterns). Give target_url or host_header too — host_header alone asks NPG's own nginx, over HTTPS when it has a cert for that name. blocked is true only for 403/406/429; no answer gives status_code 0, blocked false, error + code (no_answer|refuses_anyway).")
+async def npg_test_waf_pattern(attack_type: str, target_url: str | None = None, host_header: str | None = None) -> dict:
     try:
-        _validate_required("target_url", target_url)
         _validate_required("attack_type", attack_type)
+        if not ((target_url or "").strip() or (host_header or "").strip()):
+            raise ValueError("target_url or host_header is required (upstream 400s when both are empty)")
+        body: dict = {"attack_type": attack_type}
+        if target_url is not None:
+            body["target_url"] = target_url
+        if host_header is not None:
+            body["host_header"] = host_header
         c = _get_client()
-        data = await _api(c.post, "/api/v1/waf-test/test", {"target_url": target_url, "attack_type": attack_type})
+        data = await _api(c.post, "/api/v1/waf-test/test", body)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_test_waf_all_patterns", description="Fire every attack payload at a target URL for comprehensive WAF testing. REQUIRED: target_url.")
-async def npg_test_waf_all_patterns(target_url: str) -> dict:
+@mcp.tool(name="npg_test_waf_all_patterns", description="Fire all 12 attack patterns at a URL or at NPG's own nginx. Give target_url or host_header — one is required (upstream 400s when both are empty). Results are sorted by attack_type; nobody answering the first request stops the sweep, the rest carry the same error. blocked is true only for 403/406/429; a transport failure returns status_code 0, blocked false, error + code (no_answer|refuses_anyway).")
+async def npg_test_waf_all_patterns(target_url: str | None = None, host_header: str | None = None) -> dict:
     try:
-        _validate_required("target_url", target_url)
+        if not ((target_url or "").strip() or (host_header or "").strip()):
+            raise ValueError("target_url or host_header is required (upstream 400s when both are empty)")
+        body: dict = {}
+        if target_url is not None:
+            body["target_url"] = target_url
+        if host_header is not None:
+            body["host_header"] = host_header
         c = _get_client()
-        data = await _api(c.post, "/api/v1/waf-test/test-all", {"target_url": target_url})
+        data = await _api(c.post, "/api/v1/waf-test/test-all", body)
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+@mcp.tool(name="npg_check_block", description="ASK why an address is blocked at a host, judged from the config its nginx is rendered from plus blocks from the last 24h. Give host and/or ip (at least one — upstream 400s otherwise). Returns checks[] (banned_ip, filter_subscription, geo_block, cloud_provider_block/challenge, access_denied, login, maintenance, host_disabled) and recent[]. Needs logs:read for blocked requests (logs_hidden). expand=true lifts the result cap.")
+async def npg_check_block(host: str | None = None, ip: str | None = None, expand: bool = False) -> dict:
+    try:
+        if not ((host or "").strip() or (ip or "").strip()):
+            raise ValueError("host or ip is required (upstream 400s when both are empty)")
+        params: dict = {}
+        if host is not None:
+            params["host"] = host
+        if ip is not None:
+            params["ip"] = ip
+        c = _get_client()
+        data = await _api(c.get, "/api/v1/block-check", params=params)
         return {"success": True, "data": data}
     except Exception as e:
         return _error_result(e)

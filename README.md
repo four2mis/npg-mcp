@@ -215,20 +215,20 @@ mcp_servers:
 
 ## Tools Reference
 
-This server exposes **332 MCP tools** across 29 categories. Tool names, descriptions, and full input parameter schemas are in [`tool-schemas.yaml`](tool-schemas.yaml).
+This server exposes **338 MCP tools** across 29 categories. Tool names, descriptions, and full input parameter schemas are in [`tool-schemas.yaml`](tool-schemas.yaml).
 
 | Category | Tools |
 |----------|-------|
-| **Proxy Hosts** | 50 tools |
+| **Proxy Hosts** | 54 tools |
 | **Logs** | 36 tools |
-| **Security & WAF** | 31 tools |
+| **Security & WAF** | 32 tools |
 | **DNS Providers** | 15 tools |
 | **Authentication** | 9 tools |
 | **Certificates** | 15 tools |
 | **Filter Subscriptions** | 15 tools |
 | **Cloud Providers** | 13 tools |
 | **URI Block** | 7 tools |
-| **Settings** | 20 tools |
+| **Settings** | 21 tools |
 | **Backups** | 8 tools |
 | **API Tokens** | 8 tools |
 | **Users** | 9 tools |
@@ -270,7 +270,7 @@ Session-only endpoints (account password changes, 2FA management, account metada
 | `MCP_REBINDING_PROTECTION` | `true` | Enable DNS-rebinding protection (disable only if it breaks your proxy) |
 | `MCP_TRANSPORT` | `stdio` | Transport mode: `stdio` for direct pipes (bare-process default), `http` for network deployment. Docker images set `http` via `ENV`. |
 | `NPG_LOG_LEVEL` | `INFO` | Container log verbosity (`DEBUG`/`INFO`/`WARNING`/`ERROR`). `INFO` logs one line per inbound MCP request and per outbound NPG API call — see Container Logs below. |
-| `NPG_TOOL_LEVEL` | `full` | Layered toolset exposure: `read` (156 read-only tools), `standard` (283 tools, no destructive ops), `full` (all 332 tools). Read tools are named `npg_get_*`/`npg_list_*`/`npg_view_*`/`npg_download_*`/`npg_check_*`/`npg_detect_*`, plus five pure-GET tools admitted by an explicit allowlist (`npg_bulk_get_proxy_host_full`, `npg_bulk_export_proxy_hosts`, `npg_export_proxy_host`, `npg_match_filter_subscriptions`, `npg_system_self_check`), except three probes that write or POST (`npg_check_log_archive`, `npg_detect_telegram_chats`, `npg_check_backup_restore`), which stay at `standard`/`full` only. Hidden tools are not listed and not callable. See Toolset Levels below. |
+| `NPG_TOOL_LEVEL` | `full` | Layered toolset exposure: `read` (159 read-only tools), `standard` (289 tools, no destructive ops), `full` (all 338 tools). Read tools are named `npg_get_*`/`npg_list_*`/`npg_view_*`/`npg_download_*`/`npg_check_*`/`npg_detect_*`, plus five pure-GET tools admitted by an explicit allowlist (`npg_bulk_get_proxy_host_full`, `npg_bulk_export_proxy_hosts`, `npg_export_proxy_host`, `npg_match_filter_subscriptions`, `npg_system_self_check`), except three probes that write or POST (`npg_check_log_archive`, `npg_detect_telegram_chats`, `npg_check_backup_restore`), which stay at `standard`/`full` only. Hidden tools are not listed and not callable. See Toolset Levels below. |
 | `NPG_TOOL_SCOPE_FILTER` | `0` | Opt-in scope-aware tool filtering. When enabled, the server discovers the configured `NPG_API_TOKEN`'s effective permissions **once at boot** — `GET /api/v1/api-tokens` (needs `apitoken:read`) with a prefixed-row match, falling back to `GET /api/v1/auth/me` — and exposes only the tools those scopes cover: `NPG_TOOL_LEVEL` ∩ granted scopes. Scopes match by exact string (`*` and `area:*` wildcards allowed), so legacy scopes are not widened. Restart to pick up a scope change. Fails **closed**: if the grant cannot be established (both endpoints failing, no/ambiguous token-prefix match, empty/unusable permissions, unset token) the server refuses to start instead of serving the unfiltered manifest; unannotated tools are never hidden. Off by default — the manifest and tool count are then unchanged. See Scope Filtering below. |
 | `NPG_TOOL_SCOPE_FILTER_FAIL_OPEN` | `0` | Explicit opt-in to the legacy fail-open behaviour of `NPG_TOOL_SCOPE_FILTER`: when the grant cannot be established, serve the full unfiltered manifest with a warning instead of refusing to start. |
 | `NPG_DRY_RUN` | `0` | Dry-run safety mode: when set to a truthy value (`1`/`true`/`on`), every mutating tool returns the exact request it WOULD send (`{"dry_run": true, "method", "path", "body", ...}`) instead of executing — nothing is applied. Rehearse a first deployment against a live instance before switching it off. |
@@ -296,11 +296,11 @@ Set `NPG_LOG_LEVEL=DEBUG` for finer-grained output. **Tokens are never logged** 
 
 | Level | Tools | Scope |
 |-------|-------|-------|
-| `read` | 156 | Strictly read-only tools only (`npg_get_*`, `npg_list_*`, `npg_view_*`, `npg_download_*`, `npg_check_*`, `npg_detect_*`), plus five pure-GET tools whose names fall outside that convention and are admitted by an explicit allowlist (`npg_bulk_get_proxy_host_full`, `npg_bulk_export_proxy_hosts` — one fleet call instead of N per-host calls; `npg_export_proxy_host` — single-host export bundle; `npg_match_filter_subscriptions` — which filter subscription blocked a client; `npg_system_self_check` — one-shot system diagnostic), minus three probing tools that write or use a POST body (`npg_check_log_archive`, `npg_detect_telegram_chats`, `npg_check_backup_restore`) — those stay at `standard`/`full`. Suitable for monitoring agents that must not mutate NPG state. |
-| `standard` | 283 | Everything except destructive operations (all deletes/removes, IP bans, backup restore/upload, password/role/email changes, token revocation, cleanup, reset, session termination, log rotation). Suitable for everyday admin work. |
-| `full` | 332 | All tools. Default; behavior without the variable is unchanged. |
+| `read` | 159 | Strictly read-only tools only (`npg_get_*`, `npg_list_*`, `npg_view_*`, `npg_download_*`, `npg_check_*`, `npg_detect_*`), plus five pure-GET tools whose names fall outside that convention and are admitted by an explicit allowlist (`npg_bulk_get_proxy_host_full`, `npg_bulk_export_proxy_hosts` — one fleet call instead of N per-host calls; `npg_export_proxy_host` — single-host export bundle; `npg_match_filter_subscriptions` — which filter subscription blocked a client; `npg_system_self_check` — one-shot system diagnostic), minus three probing tools that write or use a POST body (`npg_check_log_archive`, `npg_detect_telegram_chats`, `npg_check_backup_restore`) — those stay at `standard`/`full`. Suitable for monitoring agents that must not mutate NPG state. |
+| `standard` | 289 | Everything except destructive operations (all deletes/removes, IP bans, backup restore/upload, password/role/email changes, token revocation, cleanup, reset, session termination, log rotation). Suitable for everyday admin work. |
+| `full` | 338 | All tools. Default; behavior without the variable is unchanged. |
 
-Anything else (or unset) falls back to `full`. `tool-schemas.yaml` always documents the full 332-tool reference regardless of the selected level.
+Anything else (or unset) falls back to `full`. `tool-schemas.yaml` always documents the full 338-tool reference regardless of the selected level.
 
 ### Scope Filtering
 
@@ -367,7 +367,7 @@ Truncation never cuts mid-structure or mid-string: the envelope is rebuilt from 
 
 ```
 npg_mcp/
-  main.py       # All 332 MCP tools
+  main.py       # All 338 MCP tools
   client.py     # HTTP client wrapper with API token auth
   toolsets.py   # Toolset levels (NPG_TOOL_LEVEL: read/standard/full) + MCP ToolAnnotations
   resultcap.py  # Shared result cap (NPG_MAX_RESULT_CHARS) + `expand` escape hatch
@@ -377,7 +377,7 @@ npg_mcp/
 Dockerfile      # Multi-stage Docker build
 docker-compose.yml
 pyproject.toml  # Dependencies: mcp>=1.29.0,<2.0.0, httpx>=0.27.0
-tool-schemas.yaml  # Full input parameter schemas for all 332 tools
+tool-schemas.yaml  # Full input parameter schemas for all 338 tools
 ```
 
 ## Development & Testing

@@ -69,6 +69,47 @@ npg_get_proxy_host_by_domain:
       required: false
       default: false
 
+npg_precheck_proxy_host:
+  description: "PREVIEW what creating a web host with these names and this backend would meet — changes nothing. REQUIRED: domain_names (<=20), backend '[http://|https://]host[:port]' (no scheme tries both). Returns names[] (valid, taken_by, resolves), https.method (existing|web|dns|self_signed|none) and backend.answers. Next: npg_create_proxy_host / npg_enable_proxy_host_https."
+  parameters:
+    - name: domain_names
+      type: array<string>
+      required: true
+    - name: backend
+      type: string
+      required: true
+
+npg_get_proxy_host_monitor:
+  description: "GET whether a proxy host's backend answers. REQUIRED: host_id. Returns proxy_host_id, alerts, watched, down, reason (backend_connect|backend_gateway), since. Switch watching with npg_update_proxy_host_monitor; fleet-wide view with npg_get_dashboard_attention. expand=true lifts the result cap."
+  parameters:
+    - name: host_id
+      type: integer | string
+      required: true
+    - name: expand
+      type: boolean
+      required: false
+      default: false
+
+npg_update_proxy_host_monitor:
+  description: "WATCH a proxy host's backend for outages, or leave it alone. REQUIRED: host_id, alerts (required upstream — omitting it is HTTP 400). alerts=true checks the host and feeds npg_get_dashboard_attention; false stops watching. Returns the monitor state. Web hosts are watched by default, TCP/UDP hosts are not."
+  parameters:
+    - name: host_id
+      type: integer | string
+      required: true
+    - name: alerts
+      type: boolean
+      required: true
+
+npg_enable_proxy_host_https:
+  description: "TURN HTTPS on for a web host that has none, or retry after a certificate failed — auto_https for an existing host. REQUIRED: host_id. dns_provider_id checks the names through that provider (DNS-01) instead of port 80. Answers before the certificate; poll npg_get_proxy_host https (active|waiting|failed). 400 code: not_public|needs_dns_provider|private_address; 403 needs certificate:write."
+  parameters:
+    - name: host_id
+      type: integer | string
+      required: true
+    - name: dns_provider_id
+      type: string
+      required: false
+
 npg_get_proxy_host_full:
   description: "GET the COMPLETE config of one proxy host in one call — 11 per-host GETs: host, rate_limit, bot_filter, security_headers, upstream, geo, challenge, fail2ban, cloud_blocking, waf, uri_block. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. Failed sections go to sections_failed. waf section = EFFECTIVE config; stored per-host WAF values live in the host section. expand=true lifts the result cap."
   parameters:
@@ -115,7 +156,7 @@ npg_get_proxy_hosts_diagnosis:
       default: false
 
 npg_create_proxy_host:
-  description: "CREATE a reverse proxy. REQUIRED: domain_names, forward_host, forward_port. Omitted fields inherit global defaults; hardcoded true: enabled, ssl_forced, ssl_http2, block_exploits, waf_use_global; proxy_type='http'. Also: tags (<=10, lowercased, <=32 chars, alnum/._-), ssl (ssl_http3), cache, timeouts, buffering, access, auth, ddns, stream_*; WAF tuning when waf_use_global=false: waf_mode (detection|blocking), waf_paranoia_level, waf_anomaly_threshold."
+  description: "CREATE a reverse proxy. REQUIRED: domain_names, forward_host, forward_port. Omitted fields inherit global defaults; hardcoded true: enabled, ssl_forced, ssl_http2, block_exploits, waf_use_global; proxy_type='http'. auto_https=true gets HTTPS by itself (web host only): ssl_enabled is dropped from the body, ssl_cert_id rejected (upstream 400); poll get https. Also: tags, ssl_http3, cache, timeouts, buffering, access, auth, ddns, stream_*."
   parameters:
     - name: domain_names
       type: array<string>
@@ -266,6 +307,9 @@ npg_create_proxy_host:
       required: false
     - name: stream_proxy_timeout
       type: integer
+      required: false
+    - name: auto_https
+      type: boolean
       required: false
 
 npg_update_proxy_host:
@@ -523,7 +567,7 @@ npg_sync_proxy_hosts:
   parameters: []
 
 npg_clone_proxy_host:
-  description: "Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider the clone is SSL-disabled and an Authelia/Authentik source fails HTTP 409. certificate_id reuses a cert (ssl_force_https copied); cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); issuance failure non-fatal; ignored on streams."
+  description: "Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider/auto_https the clone is SSL-disabled; an Authelia/Authentik source fails 409. certificate_id reuses a cert; cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); auto_https=true gets HTTPS itself (web only, not with the other two)."
   parameters:
     - name: host_id
       type: integer | string
@@ -539,6 +583,9 @@ npg_clone_proxy_host:
       required: false
     - name: dns_provider_id
       type: string
+      required: false
+    - name: auto_https
+      type: boolean
       required: false
 
 npg_bulk_apply_certificate:
@@ -779,7 +826,7 @@ npg_get_redirect_host:
       default: false
 
 npg_create_redirect_host:
-  description: "CREATE a redirect host. REQUIRED: domain_names, forward_domain_name. Optional: forward_scheme (auto/http/https, default auto), forward_path (appended to target), preserve_path (default True), redirect_code (301/302/307/308, default 301), ssl_enabled, ssl_cert_id (uuid), ssl_force_https, enabled, block_exploits (omit = instance default). Verify with npg_get_redirect_host."
+  description: "CREATE a redirect host. REQUIRED: domain_names, forward_domain_name. Optional: forward_scheme (auto/http/https, default auto), forward_path (appended to target), preserve_path (default True), redirect_code (301/302/307/308, default 301), ssl_enabled, ssl_cert_id (uuid), ssl_force_https, enabled, block_exploits. 409 when a proxy or redirect host already answers to one of the domains (case-insensitive). Verify with npg_get_redirect_host."
   parameters:
     - name: domain_names
       type: array<string>
@@ -1216,6 +1263,14 @@ npg_get_dashboard_geoip_stats:
       required: false
       default: false
 
+npg_get_dashboard_attention:
+  description: "GET what needs attention now: proxy_down, down_hosts[] (reason backend_connect|backend_gateway), certificates expiring within 14 days or with a failed renewal, blocks (last hour vs usual), backup_failed. monitoring=false while the host monitor is off, just started or cannot check. Certificates and the backup are left out without certificate:read / backup:read. expand=true lifts the result cap."
+  parameters:
+    - name: expand
+      type: boolean
+      required: false
+      default: false
+
 npg_get_error_pages:
   description: "GET the replaceable error pages: statuses[] = which statuses may be replaced (403 = the block page, 502/503/504 = backend errors) and pages[] = the custom pages present, each {status_code, html, updated_at} — a status with no page serves NPG's built-in one. The 503 page doubles as a maintenance fallback. Write with npg_set_error_page, revert with npg_reset_error_page. expand=true lifts the result cap (up to 4 x 256 KB of HTML)."
   parameters:
@@ -1431,19 +1486,22 @@ npg_delete_dns_provider:
       required: true
 
 npg_test_dns_provider:
-  description: "Test DNS provider credentials WITHOUT saving them. REQUIRED: name, provider_type (cloudflare|route53|duckdns|dynu|infomaniak|ionos|manual|ovh), credentials (cloudflare {api_token}; ionos {api_key_prefix, api_key}; route53 {access_key_id, secret_access_key} or {use_default_credentials: true}; infomaniak {username, password}; ovh {application_key, application_secret, consumer_key, endpoint?}). Body is the create payload, NOT a provider id."
+  description: "Test DNS provider credentials. Two modes. STORED: provider_id=<uuid> alone (body {id}) tests that provider's saved credentials. UNSAVED: REQUIRED name, provider_type (cloudflare|route53|duckdns|dynu|infomaniak|ionos|manual|ovh), credentials (cloudflare {api_token}; ionos {api_key_prefix, api_key}; route53 {access_key_id, secret_access_key}; infomaniak {username, password}; ovh {application_key, application_secret, consumer_key})."
   parameters:
     - name: name
       type: string
-      required: true
+      required: false
     - name: provider_type
       type: string
-      required: true
+      required: false
     - name: credentials
       type: object
-      required: true
+      required: false
     - name: is_default
       type: boolean
+      required: false
+    - name: provider_id
+      type: string
       required: false
 
 npg_list_cloud_providers:
@@ -1748,7 +1806,7 @@ npg_get_proxy_host_challenge:
       default: false
 
 npg_update_proxy_host_challenge:
-  description: "UPDATE CAPTCHA/challenge config for a proxy host (partial — only provided fields change; omitted left as-is). REQUIRED: host_id. Optional: enabled, challenge_type (recaptcha_v2|recaptcha_v3|hcaptcha|turnstile), site_key, secret_key (required for verification — without it every verify is 503), token_validity (sec), min_score (recaptcha_v3), apply_to (bot_filter|geo_restriction|both), page_title, page_message, theme (light|dark)."
+  description: "UPDATE CAPTCHA/challenge config for a proxy host (partial — only provided fields change; omitted left as-is). REQUIRED: host_id. Optional: enabled, challenge_type (recaptcha_v2|recaptcha_v3|hcaptcha|turnstile), site_key, secret_key (required for verification — without it every verify is 503), token_validity (sec), min_score (recaptcha_v3), apply_to (bot_filter|geo_restriction|both), page_title + page_message (now rendered, NPG 2.79.0+), theme (light|dark)."
   parameters:
     - name: host_id
       type: integer | string
@@ -2565,7 +2623,7 @@ npg_list_notification_channels:
       default: false
 
 npg_create_notification_channel:
-  description: "CREATE a notification channel. REQUIRED: name, channel_type (webhook/discord/telegram). Optional: config (dict: url for webhook/discord; bot_token+chat_id for telegram), events (at least one event or digest_enabled), allow_private_target, digest_enabled, digest_hour (0-23)."
+  description: "CREATE a notification channel. REQUIRED: name, channel_type (webhook/discord/telegram). Optional: config (dict: url for webhook/discord; bot_token+chat_id for telegram), events (at least one event or digest_enabled; pass-through keys, e.g. cert.renewed, host.down, host.recovered, ip.banned), allow_private_target, digest_enabled, digest_hour (0-23)."
   parameters:
     - name: name
       type: string
@@ -2593,7 +2651,7 @@ npg_create_notification_channel:
       default: 9
 
 npg_update_notification_channel:
-  description: "UPDATE a notification channel (read-modify-write; current channel fetched and merged before PUT). REQUIRED: channel_id. Optional: name, channel_type, config (url/bot_token/chat_id), events, enabled, digest_enabled, digest_hour, allow_private_target, rich_format, language, dashboard_url, template."
+  description: "UPDATE a notification channel (read-modify-write; current channel fetched and merged before PUT). REQUIRED: channel_id. Optional: name, channel_type, config (url/bot_token/chat_id), events (e.g. host.down, host.recovered), enabled, digest_enabled, digest_hour, allow_private_target, rich_format, language, dashboard_url, template."
   parameters:
     - name: channel_id
       type: integer | string
@@ -3589,7 +3647,7 @@ npg_download_backup:
       default: false
 
 npg_upload_restore_backup:
-  description: "UPLOAD and restore a backup (multipart). REQUIRED: file_content (.tar.gz backup). encoding: 'base64' (default) or 'raw'. Use npg_create_backup + npg_download_backup to get a backup file first. DESTRUCTIVE: replaces current NPG configuration."
+  description: "UPLOAD and restore a backup (multipart). REQUIRED: file_content (.tar.gz backup). encoding: 'base64' (default) or 'raw'. Use npg_create_backup + npg_download_backup to get a backup file first. Panel nginx accepts up to 2 GB (the API sets no limit of its own); HTTP 206 = partial restore. DESTRUCTIVE: replaces current NPG configuration."
   parameters:
     - name: file_content
       type: string
@@ -4834,21 +4892,41 @@ npg_get_waf_test_patterns:
       default: false
 
 npg_test_waf_pattern:
-  description: "Fire one attack payload at a target URL for WAF testing. REQUIRED: target_url, attack_type (attack type name or index)."
+  description: "Fire one attack payload at a URL or at NPG's own nginx. REQUIRED: attack_type (pattern id from npg_get_waf_test_patterns). Give target_url or host_header too — host_header alone asks NPG's own nginx, over HTTPS when it has a cert for that name. blocked is true only for 403/406/429; no answer gives status_code 0, blocked false, error + code (no_answer|refuses_anyway)."
   parameters:
-    - name: target_url
-      type: string
-      required: true
     - name: attack_type
       type: string
       required: true
+    - name: target_url
+      type: string
+      required: false
+    - name: host_header
+      type: string
+      required: false
 
 npg_test_waf_all_patterns:
-  description: "Fire every attack payload at a target URL for comprehensive WAF testing. REQUIRED: target_url."
+  description: "Fire all 12 attack patterns at a URL or at NPG's own nginx. Give target_url or host_header — one is required (upstream 400s when both are empty). Results are sorted by attack_type; nobody answering the first request stops the sweep, the rest carry the same error. blocked is true only for 403/406/429; a transport failure returns status_code 0, blocked false, error + code (no_answer|refuses_anyway)."
   parameters:
     - name: target_url
       type: string
-      required: true
+      required: false
+    - name: host_header
+      type: string
+      required: false
+
+npg_check_block:
+  description: "ASK why an address is blocked at a host, judged from the config its nginx is rendered from plus blocks from the last 24h. Give host and/or ip (at least one — upstream 400s otherwise). Returns checks[] (banned_ip, filter_subscription, geo_block, cloud_provider_block/challenge, access_denied, login, maintenance, host_disabled) and recent[]. Needs logs:read for blocked requests (logs_hidden). expand=true lifts the result cap."
+  parameters:
+    - name: host
+      type: string
+      required: false
+    - name: ip
+      type: string
+      required: false
+    - name: expand
+      type: boolean
+      required: false
+      default: false
 
 npg_get_geoip_history:
   description: "List GeoIP database update runs and their status. Optional: page (1-based page number), limit (rows per page — mapped to the API's per_page; upstream clamps values below 1 or above 100 to 20). Pagination is SERVER-side: the response carries data/total/page/per_page/total_pages. Omitted = upstream default (page 1, 20 rows). expand=true lifts the result cap."
