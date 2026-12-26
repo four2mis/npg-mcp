@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.27.1] - 2026-12-27
+
+### What changed
+- **Upstream NPG v2.79.1 sync (security release)** — `swagger.yaml` re-fetched to 2.79.1 (342 operations, unchanged), `npg_mcp/permission_map.py` regenerated, and `tool-schemas.yaml` regenerated in the same commit. Tool count stays 338, tier counts stay read 159 / standard 289 / full 338.
+- **Backup downloads are now permissioned `backup:create`** — upstream NPG 2.79.1 moved `GET /api/v1/backups/{id}/download` from `backup:read` to `backup:create` because the archive holds private keys and every stored credential (and downloads are audit-logged now). `permission_map.py` route + tool entry and the `npg_download_backup` description were updated to match.
+- **8 tool descriptions brought in line with 2.79.1 behavior (no signature change)** — `npg_download_backup` (`backup:create` requirement, audit log); `npg_get_certificate_download` (`key` and `all` need `certificate:write`, else upstream 403; `cert`/`fullchain`/`chain` need `certificate:read`; `all` is the default when `file_type` is omitted); `npg_list_auth_providers` / `npg_create_auth_provider` / `npg_get_auth_provider` / `npg_update_auth_provider` (`config.request_headers[].value` is write-only, reads as `********`, and sending `********` back on update keeps the stored value — a literal `********` on create stores the placeholder); `npg_create_proxy_host_geo` / `npg_update_proxy_host_geo` (`allow_private_ips` exempts only the local networks 10/8, 172.16/12, 192.168/16, 100.64/10, 127/8, 169.254/16, fc00::/7, ::1, fe80::/10; unknown-country public IPs are blocked in whitelist mode).
+- **Verified on the isolated test stack** — HEAD `d97085b` was built to a local image (`local/npg-mcp:d97085b`, in-container `main.py` + `permission_map.py` sha256 byte-identical to HEAD) and exercised via live MCP calls against NPG 2.79.1: `npg_get_server_info` reports 338 tools at tier `full`, all 8 updated descriptions are served, a backup create → download → delete round-trip exercised the re-permissioned `backup:create` route, a geo create → update → get → delete cycle on a disposable proxy host, and a 10-tool read-tier regression sample all returned `success: true`. Local gates: 338 tools, 0 duplicates, tier counts 159 / 289 / 338 match, `regenerate_all_docs.py --check` exit 0, pytest 1016 passed, ruff/mypy/static_preflight clean.
+
+### What's new
+- (none) — this is an upstream security-release metadata sync plus description corrections; no tool, parameter or capability was added.
+
+### Breaking changes
+- **Backup download now needs `backup:create`** — an API token scoped only `backup:read` (or the Operator role) receives upstream 403 on `npg_download_backup` and its route is filtered out by `NPG_TOOL_SCOPE_FILTER` for such tokens.
+- **`npg_get_certificate_download` needs `certificate:write` for private key material** — `file_type=key` and `file_type=all` (the default when `file_type` is omitted) return upstream 403 on a `certificate:read`-only token; `cert` / `fullchain` / `chain` stay readable with `certificate:read`.
+
 ## [1.27.0] - 2026-12-26
 
 ### What changed
