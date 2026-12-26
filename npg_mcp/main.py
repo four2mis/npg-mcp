@@ -4486,7 +4486,7 @@ async def npg_get_proxy_host_geo(host_id: str | int, expand: bool = False) -> di
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_create_proxy_host_geo", description="CREATE geo restriction for a proxy host. REQUIRED: host_id, countries (ISO codes, min 1). Optional: mode (whitelist|blacklist, default blacklist), allowed_ips, allowed_hostnames (domain/DDNS names counted as allowed_ips; omit=keep, []=clear; a domain in allowed_ips 400s hostname_in_ip_field), challenge_mode, disable_global (true=disable global, false=inherit), allow_private_ips, allow_search_bots, skip_reload (batch, then npg_sync_proxy_hosts).")
+@mcp.tool(name="npg_create_proxy_host_geo", description="CREATE geo restriction for a host. REQUIRED: host_id, countries (ISO). Optional: mode (whitelist|blacklist), allowed_ips, allowed_hostnames ([]=clear; a domain in allowed_ips 400s), challenge_mode, disable_global (true=disable, false=inherit), allow_private_ips (local nets only: 10/8,172.16/12,192.168/16,100.64/10,127/8,169.254/16,fc00::/7,::1,fe80::/10; unknown-country IPs blocked in whitelist), allow_search_bots, skip_reload (npg_sync_proxy_hosts).")
 async def npg_create_proxy_host_geo(host_id: str | int, countries: list[str], mode: Literal["whitelist", "blacklist"] = "blacklist", enabled: bool = True, allowed_ips: list[str] | None = None, challenge_mode: bool = False, disable_global: bool = False, allow_private_ips: bool = True, allow_search_bots: bool = True, skip_reload: bool | None = None, allowed_hostnames: list[str] | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4502,7 +4502,7 @@ async def npg_create_proxy_host_geo(host_id: str | int, countries: list[str], mo
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_proxy_host_geo", description="UPDATE geo restriction for a proxy host (partial update). REQUIRED: host_id. Optional: enabled, mode (whitelist|blacklist), countries (ISO codes), allowed_ips, allowed_hostnames (domain/DDNS names counted as allowed_ips; omit=keep, []=clear; a domain in allowed_ips 400s hostname_in_ip_field), challenge_mode, allow_private_ips, allow_search_bots, disable_global (omit=unchanged, false=inherit, true=disable). Re-allow needs_review: npg_confirm_proxy_host_dns.")
+@mcp.tool(name="npg_update_proxy_host_geo", description="UPDATE geo restriction for a host. REQUIRED: host_id. Optional: enabled, mode (whitelist|blacklist), countries (ISO), allowed_ips, allowed_hostnames ([]=clear; a domain in allowed_ips 400s), challenge_mode, allow_private_ips (local only: 10/8,172.16/12,192.168/16,100.64/10,127/8,169.254/16,fc00::/7,::1,fe80::/10; unknown-country IPs blocked in whitelist), allow_search_bots, disable_global (false=inherit, true=disable). Re-allow: npg_confirm_proxy_host_dns.")
 async def npg_update_proxy_host_geo(host_id: str | int, enabled: bool | None = None, mode: Literal["whitelist", "blacklist"] | None = None, countries: list[str] | None = None, allowed_ips: list[str] | None = None, challenge_mode: bool | None = None, disable_global: bool | None = None, allow_private_ips: bool | None = None, allow_search_bots: bool | None = None, allowed_hostnames: list[str] | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -6531,7 +6531,7 @@ async def npg_update_global_waf(enabled: bool | None = None, mode: str | None = 
 
 # ── Backups ────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_download_backup", description="DOWNLOAD a backup file by its ID. REQUIRED: backup_id. Returns base64-encoded gzip (encoding=base64) — decode before writing to disk; text/* responses return plain data. Use npg_list_backups to find the ID. expand=true lifts the result cap.")
+@mcp.tool(name="npg_download_backup", description="DOWNLOAD a backup file by its ID. REQUIRED: backup_id. Needs `backup:create` — the archive holds private keys and every stored credential; downloads are audit-logged. Returns base64-encoded gzip (encoding=base64) — decode before writing to disk; text/* responses return plain data. Use npg_list_backups for the ID. expand=true lifts the result cap.")
 async def npg_download_backup(backup_id: str | int, expand: bool = False) -> dict:
     try:
         _validate_id("backup_id", backup_id)
@@ -6662,7 +6662,7 @@ async def npg_auth_sso_start(slug: str, expand: bool = False) -> dict:
 
 # ── Auth Providers (ForwardAuth) ───────────────────────────────────────
 
-@mcp.tool(name="npg_list_auth_providers", description="LIST ForwardAuth (Authelia, Authentik, custom) providers. Optional: page, limit (per_page, no upper bound, default 20). Paginated responses include metadata (data/total/page/per_page/total_pages). Zero-arg returns the full list. expand=true lifts the result cap.")
+@mcp.tool(name="npg_list_auth_providers", description="LIST ForwardAuth (Authelia, Authentik, custom) providers. Optional: page, limit (per_page, no upper bound, default 20). Paginated responses include metadata (data/total/page/per_page/total_pages). Zero-arg returns the full list. config.request_headers[].value is write-only and reads as `********`. expand=true lifts the result cap.")
 async def npg_list_auth_providers(page: int | None = None, limit: int | None = None, expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -6672,7 +6672,7 @@ async def npg_list_auth_providers(page: int | None = None, limit: int | None = N
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_create_auth_provider", description="CREATE a ForwardAuth provider. REQUIRED: name, provider_type (authelia/authentik/custom). Optional: provider_url (http(s) URL; omit for Docker-backed — resolved from container_name/network/port/scheme, else required), config (dict), enabled, timeout_ms, container_name, container_network, container_port, container_scheme.")
+@mcp.tool(name="npg_create_auth_provider", description="CREATE a ForwardAuth provider. REQUIRED: name, provider_type (authelia/authentik/custom). Optional: provider_url (http(s) URL; omit for Docker-backed — resolved from container_name/network/port/scheme, else required), config (dict), enabled, timeout_ms, container_name, container_network, container_port, container_scheme. config.request_headers[].value is write-only (reads `********`) — a literal `********` here stores the placeholder.")
 async def npg_create_auth_provider(name: str, provider_type: str, provider_url: str | None = None, config: dict | None = None, enabled: bool | None = None, timeout_ms: int | None = None, container_name: str | None = None, container_network: str | None = None, container_port: int | None = None, container_scheme: str | None = None) -> dict:
     try:
         _validate_required("name", name)
@@ -6693,7 +6693,7 @@ async def npg_create_auth_provider(name: str, provider_type: str, provider_url: 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_auth_provider", description="Get a ForwardAuth provider by its ID. REQUIRED: provider_id. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_auth_provider", description="Get a ForwardAuth provider by its ID. REQUIRED: provider_id. config.request_headers[].value is write-only: reads return `********`, and sending `********` back on update keeps the stored value. expand=true lifts the result cap.")
 async def npg_get_auth_provider(provider_id: str | int, expand: bool = False) -> dict:
     try:
         _validate_id("provider_id", provider_id)
@@ -6703,7 +6703,7 @@ async def npg_get_auth_provider(provider_id: str | int, expand: bool = False) ->
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_auth_provider", description="UPDATE a ForwardAuth provider (partial update — omitted fields left as-is). REQUIRED: provider_id. Optional: name, provider_url, config (dict), enabled, timeout_ms, container_name, container_network, container_port, container_scheme.")
+@mcp.tool(name="npg_update_auth_provider", description="UPDATE a ForwardAuth provider (partial update — omitted fields left as-is). REQUIRED: provider_id. Optional: name, provider_url, config (dict), enabled, timeout_ms, container_name, container_network, container_port, container_scheme. config.request_headers[].value is write-only — read back as `********`; send `********` to keep the stored value.")
 async def npg_update_auth_provider(provider_id: str | int, name: str | None = None, provider_url: str | None = None, config: dict | None = None, enabled: bool | None = None, timeout_ms: int | None = None, container_name: str | None = None, container_network: str | None = None, container_port: int | None = None, container_scheme: str | None = None) -> dict:
     try:
         _validate_id("provider_id", provider_id)
@@ -7148,7 +7148,7 @@ async def npg_get_certificate_logs(cert_id: str | int, expand: bool = False) -> 
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_certificate_download", description="Download certificate material. REQUIRED: cert_id. Optional file_type=cert|key|chain|fullchain returns a single PEM as plain text (chain needs an issuer cert); all (or omitted) returns a ZIP as base64 (encoding=base64). Invalid type → upstream 400. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_certificate_download", description="Download certificate material. REQUIRED: cert_id. Optional file_type=cert|key|chain|fullchain returns one PEM as plain text (chain needs an issuer cert); all (= default when omitted) returns a ZIP as base64 (encoding=base64). key and all need `certificate:write` (else upstream 403); cert/fullchain/chain need `certificate:read`. Invalid type → upstream 400. expand=true lifts the result cap.")
 async def npg_get_certificate_download(cert_id: str | int, file_type: Literal["cert", "key", "chain", "fullchain", "all"] | None = None, expand: bool = False) -> dict:
     try:
         _validate_id("cert_id", cert_id)
