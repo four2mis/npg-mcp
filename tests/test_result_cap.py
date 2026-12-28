@@ -288,7 +288,7 @@ def _call(name: str, arguments: dict):
 class TestInstrumentation:
     def test_tool_count_and_read_tier_unchanged(self):
         names = toolsets._discover_tool_names()
-        assert len(names) == 338
+        assert len(names) == 348
         # 148 → 152: pure-GET bulk reads admitted by _READ_TIER_ALLOWLIST, plus
         # the two maintenance GETs added with NPG 2.74.0.
         # 152 → 153 / 331 → 332: npg_get_global_defaults_usage (NPG 2.75.0).
@@ -299,9 +299,16 @@ class TestInstrumentation:
         # tools (npg_get_dashboard_attention, npg_get_proxy_host_monitor,
         # npg_check_block) plus three standard-tier ones (precheck, monitor PUT,
         # enable https).
-        assert len(toolsets.tier_allowed(names, "read")) == 159
-        assert len(toolsets.tier_allowed(names, "standard")) == 289
-        assert len(toolsets.tier_allowed(names, "full")) == 338
+        # 159 → 163 / 289 → 297 / 338 → 348: NPG 3.0.0 sync — four read-tier
+        # tools (npg_get_protection_overview, npg_get_exceptions,
+        # npg_get_waf_observations, npg_get_waf_host_observation), four
+        # standard-tier ones (npg_update_proxy_host_protection,
+        # npg_add_proxy_host_priority_address, npg_add_trusted_address,
+        # npg_add_waf_host_exclusions) and two full-only destructive removes
+        # (npg_remove_proxy_host_priority_address, npg_remove_trusted_address).
+        assert len(toolsets.tier_allowed(names, "read")) == 163
+        assert len(toolsets.tier_allowed(names, "standard")) == 297
+        assert len(toolsets.tier_allowed(names, "full")) == 348
 
     def test_cap_applies_end_to_end_and_expand_lifts_it(self, monkeypatch, small_cap):
         monkeypatch.setattr(main_mod, "_get_client", lambda: _HugeListClient())
@@ -391,7 +398,8 @@ class TestInstrumentation:
         }
         # 155 → 156: npg_get_global_defaults_usage declares expand (NPG 2.75.0).
         # 156 → 159: the three read-tier tools added with NPG 2.79.0.
-        assert len(wrapped_once) == 159
+        # 159 → 163: the four read-tier tools added with NPG 3.0.0.
+        assert len(wrapped_once) == 163
         assert resultcap.instrument_tools(main_mod.mcp) == 0
         wrapped_twice = {
             tool.name

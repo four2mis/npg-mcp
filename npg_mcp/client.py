@@ -544,15 +544,24 @@ class NPGClient:
             "PUT", path, params=params, body=body, retry=True
         )
 
-    def delete(self, path: str, params: dict | None = None) -> dict | None:
+    def delete(
+        self, path: str, params: dict | None = None, body: dict | None = None
+    ) -> dict | None:
         """DELETE returning parsed JSON (or None on 204/empty body).
 
         Idempotent by HTTP semantics, so transient failures are retried.
+
+        ``body`` sends a JSON request body. NPG 3.0.0's single-entry list
+        routes (``DELETE /proxy-hosts/{id}/priority-addresses``,
+        ``DELETE /system-settings/trusted-addresses``) carry their entry as
+        ``{"address": "..."}`` — the body form the swagger documents (the
+        handler also binds the same value from the query string). Omitted
+        body (``None``) keeps every other DELETE byte-identical to before.
         """
         if _DRY_RUN:
-            return _dry_run_payload("DELETE", path, None, params)
+            return _dry_run_payload("DELETE", path, body, params)
         return self._request_with_retry(
-            "DELETE", path, params=params, retry=True
+            "DELETE", path, params=params, body=body, retry=True
         )
 
     def post_file(

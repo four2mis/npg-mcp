@@ -1359,7 +1359,7 @@ def _compact_cloud_provider_list(data):
 
 # ── Proxy Hosts ───────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_list_proxy_hosts", description="LIST proxy hosts. Optional: page, limit (API per_page), search (domain/forward text), tags (list, AND), domain (parent-domain bucket, not substring), upstream (exact forward_host), enabled, sort_by (name|created|updated; unknown ignored, default created_at desc), sort_order (asc|desc, only when sort_by is accepted). Paginated responses include metadata (total, page, per_page, total_pages). Zero-arg = full list. expand=true lifts the result cap.")
+@mcp.tool(name="npg_list_proxy_hosts", description="LIST proxy hosts. Optional: page, limit, search (domain/forward text), tags (list, AND), domain (parent-domain bucket, not substring), upstream (exact forward_host), enabled, protection (off|minimal|normal|strong|custom|log_only|blocking; custom/log_only/blocking hide default-inheriting hosts without waf:read), sort_by (name|created|updated), sort_order (asc|desc). Paginated metadata: total, page, per_page. Zero-arg = full list. expand lifts the cap.")
 async def npg_list_proxy_hosts(
     page: int | None = None,
     limit: int | None = None,
@@ -1368,6 +1368,7 @@ async def npg_list_proxy_hosts(
     domain: str | None = None,
     upstream: str | None = None,
     enabled: bool | None = None,
+    protection: str | None = None,
     sort_by: str | None = None,
     sort_order: str | None = None,
     expand: bool = False,
@@ -1385,6 +1386,14 @@ async def npg_list_proxy_hosts(
             params["upstream"] = str(upstream)
         if enabled is not None:
             params["enabled"] = "true" if enabled else "false"
+        if protection is not None and str(protection).strip():
+            pv = str(protection).strip()
+            if pv not in _PROTECTION_FILTER_VALUES:
+                raise ValueError(
+                    f"invalid protection {protection!r}: expected one of "
+                    f"{', '.join(sorted(_PROTECTION_FILTER_VALUES))}"
+                )
+            params["protection"] = pv
         if sort_by is not None and str(sort_by).strip():
             params["sort_by"] = str(sort_by)
         if sort_order is not None and str(sort_order).strip():
@@ -1404,7 +1413,7 @@ async def npg_list_proxy_host_groups(limit: int | None = None, offset: int | Non
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_proxy_host", description="Get a single proxy host by its ID. REQUIRED: host_id. waf_effective {enabled, mode} = the WAF as it actually runs once waf_use_global is resolved; the stored per-host waf_* columns are the requested values, not what nginx runs. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_proxy_host", description="Get a single proxy host by its ID. REQUIRED: host_id. protection {level, waf, sensitivity, score, block_exploits, source, since} = the protection level AS NGINX RUNS IT (read-only, absent for TCP/UDP hosts); waf_effective {enabled, mode} = the WAF once waf_use_global is resolved. The stored waf_* columns are the requested values, not what nginx runs. expand=true lifts the result cap.")
 async def npg_get_proxy_host(host_id: str | int, expand: bool = False) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -1478,6 +1487,212 @@ async def npg_enable_proxy_host_https(host_id: str | int, dns_provider_id: str |
             c.post, f"/api/v1/proxy-hosts/{_id_path(host_id)}/https", body
         )
         return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+# ── Protection levels (NPG 3.0.0) ──────────────────────────────────────
+#
+# A protection level is a NAME for six proxy-host columns (`block_exploits`,
+# `waf_use_global`, `waf_enabled`, `waf_mode`, `waf_paranoia_level`,
+# `waf_anomaly_threshold`) — nothing is stored under the name. `minimal` is
+# exploit blocking only, `normal`/`strong` add the WAF at sensitivity 1/2 with
+# score 5, `custom` is any other mix.
+
+# Levels a change request may NAME (a host can also resolve to `custom`).
+_PROTECTION_SET_LEVELS = frozenset({"off", "minimal", "normal", "strong"})
+
+# Values the `protection` query filter of GET /proxy-hosts accepts — the four
+# levels plus `custom` plus the two WAF states.
+_PROTECTION_FILTER_VALUES = frozenset(
+    {"off", "minimal", "normal", "strong", "custom", "log_only", "blocking"}
+)
+
+# WAF states a change may switch between (keeps the rest of the host as is).
+_PROTECTION_WAF_STATES = frozenset({"log_only", "blocking"})
+
+# The six columns a stored protection value carries (upstream StoredProtection
+# — no field is omitempty, so a real answer always has all six).
+_STORED_PROTECTION_KEYS = frozenset(
+    {
+        "block_exploits",
+        "waf_use_global",
+        "waf_enabled",
+        "waf_mode",
+        "waf_paranoia_level",
+        "waf_anomaly_threshold",
+    }
+)
+
+_PROTECTION_HOST_LIMIT = 1000  # upstream MaxProtectionHosts
+
+
+def _validate_stored_protection(label: str, mapping) -> dict:
+    """Check a ``values`` / ``expected`` map (host id -> StoredProtection).
+
+    Upstream requires all six columns and rejects out-of-range numbers; a
+    missing key would arrive as a zero value (paranoia 0) and 400 with "these
+    are not values a host had". Checking here names the offending host and
+    key instead. The map itself is passed through untouched.
+    """
+    if not isinstance(mapping, dict):
+        raise ValueError(
+            f"{label} must be a dict of host_id -> stored protection values"
+        )
+    for hid, values in mapping.items():
+        _validate_id(f"{label} host id", hid)
+        if not isinstance(values, dict):
+            raise ValueError(
+                f"{label}[{hid}] must be an object with "
+                f"{', '.join(sorted(_STORED_PROTECTION_KEYS))}"
+            )
+        missing = sorted(_STORED_PROTECTION_KEYS - set(values))
+        if missing:
+            raise ValueError(
+                f"{label}[{hid}] is missing {', '.join(missing)} — send the "
+                f"`stored` or `written` object an earlier answer gave"
+            )
+        pl = values.get("waf_paranoia_level")
+        at = values.get("waf_anomaly_threshold")
+        if not isinstance(pl, int) or isinstance(pl, bool) or not 1 <= pl <= 4:
+            raise ValueError(
+                f"{label}[{hid}].waf_paranoia_level must be an integer 1-4 "
+                f"(got: {pl!r})"
+            )
+        if not isinstance(at, int) or isinstance(at, bool) or not 1 <= at <= 100:
+            raise ValueError(
+                f"{label}[{hid}].waf_anomaly_threshold must be an integer 1-100 "
+                f"(got: {at!r})"
+            )
+    return dict(mapping)
+
+
+@mcp.tool(name="npg_get_protection_overview", description="GET how every proxy host is protected, as nginx runs it: default, defaults {country, cloud, bots, rate_limit, headers}, hosts[] {id, name, enabled, proxy_type, config_status, tags, protection {level, waf, sensitivity, score, block_exploits, source, since}, states}. level=off|minimal|normal|strong|custom; waf=off|log_only|blocking. default+defaults omitted without waf:read. Change with npg_update_proxy_host_protection. expand lifts the cap.")
+async def npg_get_protection_overview(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/proxy-hosts/protection")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_update_proxy_host_protection", description="CHANGE the protection of 1-1000 proxy hosts in ONE nginx reload (all or none). Needs host_ids (max 1000) and EXACTLY ONE of use_default=true (optionally with block_exploits=true), level=off|minimal|normal|strong, or values={host_id: stored values} (+expected=current values), which names its own hosts — or waf=log_only|blocking alone. dry_run=true plans only. 200={changes[], skipped[]}; 422 nginx_refused=nothing changed; 409 stored, nginx refused.")
+async def npg_update_proxy_host_protection(
+    host_ids: list[str] | None = None,
+    use_default: bool | None = None,
+    block_exploits: bool | None = None,
+    level: str | None = None,
+    waf: str | None = None,
+    values: dict | None = None,
+    expected: dict | None = None,
+    dry_run: bool = False,
+) -> dict:
+    try:
+        lvl = str(level).strip() if level is not None else ""
+        waf_state = str(waf).strip() if waf is not None else ""
+        if lvl and lvl not in _PROTECTION_SET_LEVELS:
+            raise ValueError(
+                f"invalid level {level!r}: expected one of "
+                f"{', '.join(sorted(_PROTECTION_SET_LEVELS))}"
+            )
+        if waf_state and waf_state not in _PROTECTION_WAF_STATES:
+            raise ValueError(
+                f"invalid waf {waf!r}: expected one of "
+                f"{', '.join(sorted(_PROTECTION_WAF_STATES))}"
+            )
+        has_values = bool(values)
+        ways = sum([use_default is True, bool(lvl), has_values])
+        if ways > 1 or (ways == 0 and not waf_state):
+            raise ValueError(
+                "give exactly one of use_default=true, level or values — or "
+                "waf alone (switches only between logging and blocking)"
+            )
+        if expected and not has_values:
+            raise ValueError("expected goes with values")
+        if block_exploits is not None and use_default is not True:
+            raise ValueError(
+                "block_exploits only goes with use_default=true (it turns "
+                "exploit blocking on for the hosts)"
+            )
+        ids = [_id_str(h) for h in (host_ids or [])]
+        for hid in ids:
+            _validate_id("host_ids", hid)
+        if has_values:
+            if ids:
+                raise ValueError("values name their hosts themselves — omit host_ids")
+            values = _validate_stored_protection("values", values)
+            if expected:
+                expected = _validate_stored_protection("expected", expected)
+        else:
+            if not ids:
+                raise ValueError(
+                    "host_ids is required (1-1000 host UUIDs) — only `values` "
+                    "names its hosts itself"
+                )
+            if len(ids) > _PROTECTION_HOST_LIMIT:
+                raise ValueError(
+                    f"at most {_PROTECTION_HOST_LIMIT} hosts at once "
+                    f"(got {len(ids)})"
+                )
+        body: dict = {}
+        if ids:
+            body["host_ids"] = ids
+        if use_default is True:
+            body["use_default"] = True
+        if block_exploits is not None:
+            body["block_exploits"] = bool(block_exploits)
+        if lvl:
+            body["level"] = lvl
+        if waf_state:
+            body["waf"] = waf_state
+        if has_values:
+            body["values"] = values
+        if expected:
+            body["expected"] = expected
+        if dry_run:
+            body["dry_run"] = True
+        c = _get_client()
+        data = await _api(c.put, "/api/v1/proxy-hosts/protection", body)
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_add_proxy_host_priority_address", description="LET one address in on ONE proxy host (priority address): it skips the country, cloud and bot rules and, unless a domain name, the WAF. REQUIRED: host_id, address (IP, CIDR or domain name). Single-entry write of the host's geo allowed_ips/allowed_hostnames — creates the disabled geo row when absent and keeps the rest of it. 204 (also when it was there already); 400 address_invalid; 400 stream_host for TCP/UDP hosts; 422 nginx_refused = list unchanged.")
+async def npg_add_proxy_host_priority_address(host_id: str | int, address: str) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        _validate_required("address", address)
+        c = _get_client()
+        data = await _api(
+            c.post,
+            f"/api/v1/proxy-hosts/{_id_path(host_id)}/priority-addresses",
+            {"address": str(address).strip()},
+        )
+        return _mutate_result(
+            data,
+            f"Priority address {str(address).strip()} added for host {_id_str(host_id)}",
+        )
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_remove_proxy_host_priority_address", description="TAKE one address off a proxy host's priority list (the list npg_add_proxy_host_priority_address and the host's geo allowed_ips/allowed_hostnames hold). REQUIRED: host_id, address (IP, CIDR or domain name). 204 (also when it was not there); 400 address_invalid; 400 stream_host for TCP/UDP hosts; 422 nginx_refused = the list is as it was.")
+async def npg_remove_proxy_host_priority_address(host_id: str | int, address: str) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        _validate_required("address", address)
+        c = _get_client()
+        data = await _api(
+            c.delete,
+            f"/api/v1/proxy-hosts/{_id_path(host_id)}/priority-addresses",
+            body={"address": str(address).strip()},
+        )
+        return _mutate_result(
+            data,
+            f"Priority address {str(address).strip()} removed for host {_id_str(host_id)}",
+        )
     except Exception as e:
         return _error_result(e)
 
@@ -1861,7 +2076,7 @@ def _diagnose_proxy_host_sections(
     return findings
 
 
-@mcp.tool(name="npg_get_proxy_host_full", description="GET the COMPLETE config of one proxy host in one call — 11 per-host GETs: host, rate_limit, bot_filter, security_headers, upstream, geo, challenge, fail2ban, cloud_blocking, waf, uri_block. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. Failed sections go to sections_failed. waf section = EFFECTIVE config; stored per-host WAF values live in the host section. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_proxy_host_full", description="GET the COMPLETE config of one proxy host in one call — 11 per-host GETs: host, rate_limit, bot_filter, security_headers, upstream, geo, challenge, fail2ban, cloud_blocking, waf, uri_block. REQUIRED: host_id. OPTIONAL: sections=[...] subset; omit = all. Failed sections go to sections_failed. waf section = EFFECTIVE config; the stored per-host WAF values and the read-only protection level live in the host section. expand=true lifts the result cap.")
 async def npg_get_proxy_host_full(host_id: str | int, sections: list[str] | None = None, expand: bool = False) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -2475,7 +2690,7 @@ async def npg_sync_proxy_hosts() -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-out flags, ForwardAuth), never its cert: without certificate_id/cert_provider/auto_https the clone is SSL-disabled; an Authelia/Authentik source fails 409. certificate_id reuses a cert; cert_provider=letsencrypt|selfsigned mints one (dns_provider_id=DNS-01); auto_https=true gets HTTPS itself (web only, not with the other two).")
+@mcp.tool(name="npg_clone_proxy_host", description="Clone a proxy host to new domains. REQUIRED: host_id, domain_names. Copies the source's protection (WAF-use-global, fail2ban, opt-outs, ForwardAuth); a load-balanced source's servers are not copied (3.0.0), its cert never: without certificate_id/cert_provider/auto_https the clone is SSL-disabled; an Authelia/Authentik source 409s. certificate_id reuses a cert; cert_provider=letsencrypt|selfsigned mints one; auto_https=true gets HTTPS itself (web only).")
 async def npg_clone_proxy_host(
     host_id: str | int,
     domain_names: list[str],
@@ -2728,7 +2943,7 @@ async def npg_bulk_update_proxy_hosts(host_ids: list[str | int], fields: dict, s
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_bulk_get_proxy_host_full", description="GET complete config of MANY proxy hosts in one call (fleet-wide audit). REQUIRED: host_ids (list, max 50). OPTIONAL: sections subset of host, rate_limit, bot_filter, security_headers, upstream, geo, challenge, fail2ban, cloud_blocking, waf, uri_block; omit = all. Failed hosts land in hosts_failed with error+hint; one bad host never aborts the batch. expand=true lifts the result cap.")
+@mcp.tool(name="npg_bulk_get_proxy_host_full", description="GET complete config of MANY proxy hosts in one call (fleet-wide audit). REQUIRED: host_ids (list, max 50). OPTIONAL: sections subset of host, rate_limit, bot_filter, security_headers, upstream, geo, challenge, fail2ban, cloud_blocking, waf, uri_block; omit = all. Failed hosts land in hosts_failed with error+hint; one bad host never aborts the batch. protection is in the host section. expand=true lifts the result cap.")
 async def npg_bulk_get_proxy_host_full(host_ids: list[str | int], sections: list[str] | None = None, expand: bool = False) -> dict:
     try:
         _validate_required("host_ids", host_ids)
@@ -4063,7 +4278,7 @@ async def npg_get_dashboard_geoip_stats(hours: int | None = None, expand: bool =
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_dashboard_attention", description="GET what needs attention now: proxy_down, down_hosts[] (reason backend_connect|backend_gateway), certificates expiring within 14 days or with a failed renewal, blocks (last hour vs usual), backup_failed. monitoring=false while the host monitor is off, just started or cannot check. Certificates and the backup are left out without certificate:read / backup:read. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_dashboard_attention", description="GET what needs attention now: proxy_down, down_hosts[] (reason backend_connect|backend_gateway), certificates expiring within 14 days or failed renewal, blocks (last hour vs usual), backup_failed, recorded {count, proxy_host_id, domain} = hosts whose WAF only logged for a week (needs waf:read + proxy:read). monitoring=false while the host monitor is off. Certificates/backup omitted without certificate:read / backup:read. expand lifts the cap.")
 async def npg_get_dashboard_attention(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -4865,7 +5080,7 @@ async def npg_toggle_exploit_rule(rule_id: str | int) -> dict:
 
 # ── WAF ───────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_list_waf_rules", description="LIST WAF (OWASP CRS) rules. Optional: proxy_host_id (UUID — return only that host's rules instead of the full 500+ rule set); limit/offset — MCP-side slice of the rules list in EACH category object (categories preserved; paging applied MCP-side — upstream ignores paging query params; combine with proxy_host_id for a bounded per-host view). Zero-arg returns all rules. expand=true lifts the result cap.")
+@mcp.tool(name="npg_list_waf_rules", description="LIST WAF (OWASP CRS) rules. Optional: proxy_host_id (UUID — return only that host's rules instead of the full 500+ rule set); limit/offset — MCP-side slice of the rules list in EACH category object (categories preserved; paging applied MCP-side — upstream ignores paging query params; combine with proxy_host_id for a bounded per-host view). Zero-arg returns all rules. control=true marks steering rules that never match. expand lifts the cap.")
 async def npg_list_waf_rules(proxy_host_id: str | None = None, limit: int | None = None, offset: int | None = None, expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -4887,7 +5102,7 @@ async def npg_get_waf_hosts(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_get_waf_host_config", description="GET a proxy host's WAF config. REQUIRED: host_id. NOTE: returns the EFFECTIVE (resolved) config — global values are merged in; for the host's STORED per-host WAF values use npg_get_proxy_host. Verify rules state with npg_get_waf_host_config after npg_disable_waf_rule. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_waf_host_config", description="GET a proxy host's WAF config. REQUIRED: host_id. NOTE: returns the EFFECTIVE (resolved) config — global values are merged in; for the host's STORED per-host WAF values use npg_get_proxy_host, for the level use npg_get_protection_overview. Verify rule state here after npg_disable_waf_rule / npg_add_waf_host_exclusions. expand=true lifts the result cap.")
 async def npg_get_waf_host_config(host_id: str | int, expand: bool = False) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -4950,6 +5165,82 @@ async def npg_enable_waf_rule(
         return _mutate_result(data, f"WAF rule {_id_str(rule_id)} re-enabled for host {_id_str(host_id)}")
     except Exception as e:
         return _error_result(e)
+
+
+@mcp.tool(name="npg_add_waf_host_exclusions", description="EXCLUDE several WAF rules of ONE host in ONE scope, one nginx reload (bulk npg_disable_waf_rule). REQUIRED: host_id, rule_ids (1-50 ints from npg_list_waf_rules). Optional scope_type=host|uri|param (default host) + scope_value (uri = path prefix starting /, param = argument name), reason (single line). 201 {added[]}; 400 bad scope; 409 stored but nginx refused; 422 nginx_refused = nothing stored. Check npg_get_waf_host_config.")
+async def npg_add_waf_host_exclusions(
+    host_id: str | int,
+    rule_ids: list[int],
+    scope_type: str | None = None,
+    scope_value: str | None = None,
+    reason: str | None = None,
+) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        if not isinstance(rule_ids, list) or not rule_ids:
+            raise ValueError("rule_ids must name 1 to 50 WAF rule ids (integers)")
+        if len(rule_ids) > 50:
+            raise ValueError(
+                f"rule_ids must name 1 to 50 rules (got {len(rule_ids)})"
+            )
+        ids: list[int] = []
+        for rid in rule_ids:
+            if isinstance(rid, bool):
+                raise ValueError(f"rule_ids must be integers (got: {rid!r})")
+            if isinstance(rid, str) and rid.strip().isdigit():
+                rid = int(rid.strip())
+            if not isinstance(rid, int):
+                raise ValueError(f"rule_ids must be integers (got: {rid!r})")
+            ids.append(rid)
+        stype, svalue = _normalize_waf_exclusion_scope(scope_type, scope_value)
+        body: dict = {"rule_ids": ids}
+        if stype is not None:
+            body["scope_type"] = stype
+        if svalue is not None:
+            body["scope_value"] = svalue
+        if reason is not None and str(reason).strip():
+            body["reason"] = str(reason).strip()
+        c = _get_client()
+        data = await _api(
+            c.post,
+            f"/api/v1/waf/hosts/{_id_path(host_id)}/exclusions",
+            body,
+        )
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_get_exceptions", description="GET every allow/exception list in one reading: items[] {kind=trusted|priority|country|access_list|rate_limit|paths|waf_rule|exploit_rule|exploit_paths|bot|sign_in|blocklist, value, is_name, host_id, host, hosts, ref_id, ref_name, rule_id, scope_type, scope_value, reason, by, at, unused}, trusted_skip_waf, hidden{}. unused=host_off|feature_off|no_host|ignored says why a row does nothing. Needs waf:read. expand lifts the cap.")
+async def npg_get_exceptions(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/exceptions")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_get_waf_observations", description="GET what each host's WAF met in the last 7 days, keyed by proxy host id: hosts{<id>: {would_block, matched, last_seen}}. For a host whose WAF only logs, would_block counts the requests blocking WOULD have stopped; matched = requests at least one rule matched. Cached 5 min upstream. Needs waf:read. Per-host detail with the offending requests: npg_get_waf_host_observation. expand=true lifts the cap.")
+async def npg_get_waf_observations(expand: bool = False) -> dict:
+    c = _get_client()
+    try:
+        data = await _api(c.get, "/api/v1/waf/observations")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_get_waf_host_observation", description="GET what ONE host's log-only WAF would have blocked: would_block, matched, last_seen, since, fail2ban, one_address, auto_ban {addresses, from_home} (needs settings:read), groups[] {rules[], attack_type, path, requests, clients, verdict normal|unsure|attack, reasons[], allowed, offer {rule_ids, scope_type, scope_value}}. groups+one_address need logs:read. REQUIRED: host_id. Use offer with npg_add_waf_host_exclusions. expand lifts cap.")
+async def npg_get_waf_host_observation(host_id: str | int, expand: bool = False) -> dict:
+    try:
+        _validate_id("host_id", host_id)
+        c = _get_client()
+        data = await _api(c.get, f"/api/v1/waf/hosts/{_id_path(host_id)}/observation")
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
 
 # ── Logs ──────────────────────────────────────────────────────────────
 
@@ -6501,7 +6792,7 @@ async def npg_update_global_fail2ban(kwargs: dict | None = None, strict: bool = 
 
 # ── Global WAF ─────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_global_waf", description="GET the global WAF default (enabled, mode, paranoia_level, anomaly_threshold) that hosts inherit when waf_use_global=true. Update with npg_update_global_waf. expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_global_waf", description="GET the global WAF default (enabled, mode, paranoia_level, anomaly_threshold) that hosts inherit when waf_use_global=true. A new install starts with the WAF only logging (mode=detection) — blocking has to be turned on. Update with npg_update_global_waf. expand=true lifts the result cap.")
 async def npg_get_global_waf(expand: bool = False) -> dict:
     c = _get_client()
     try:
@@ -6510,7 +6801,7 @@ async def npg_get_global_waf(expand: bool = False) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_update_global_waf", description="UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. Since 2.75.0 it applies on save: inheriting hosts' modsec/host_*.conf is regenerated and nginx reloads — no proxy container restart. Per-host WAF changes still need npg_sync_proxy_hosts.")
+@mcp.tool(name="npg_update_global_waf", description="UPDATE global WAF configuration (partial update). Optional: enabled, mode (detection|blocking), paranoia_level (1-4), anomaly_threshold. Applies on save: inheriting hosts' modsec/host_*.conf is regenerated and nginx reloads. If nginx refuses, HTTP 422 code nginx_refused is the answer — the default is rolled back and nothing changes. Per-host WAF changes still need npg_sync_proxy_hosts.")
 async def npg_update_global_waf(enabled: bool | None = None, mode: str | None = None, paranoia_level: int | None = None, anomaly_threshold: int | None = None) -> dict:
     c = _get_client()
     try:
@@ -7115,7 +7406,7 @@ async def npg_delete_certificate_errors() -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_clear_certificate_error", description="Clear a certificate's error state (mark as resolved). REQUIRED: cert_id.")
+@mcp.tool(name="npg_clear_certificate_error", description="Clear a certificate's error state (mark as resolved). REQUIRED: cert_id. Route DELETE /certificates/{id}/error needs certificate:write (not certificate:delete) since NPG 3.0.0 — NPG_TOOL_SCOPE_FILTER hides the tool from a token without it.")
 async def npg_clear_certificate_error(cert_id: str | int) -> dict:
     try:
         _validate_id("cert_id", cert_id)
@@ -7724,6 +8015,40 @@ async def npg_delete_proxy_host_uri_block_rule(host_id: str | int, rule_id: str 
 
 
 # ── Settings Extras ────────────────────────────────────────────────────
+
+@mcp.tool(name="npg_add_trusted_address", description="LET one address in on EVERY host: it skips bans, blocklists, country/cloud/bot rules, rate limits, access lists and maintenance. REQUIRED: address (IP, CIDR or domain name). Single-entry write of global_trusted_ips / global_trusted_hostnames — keeps the rest of the list. Returns the settings object (200) or a message when it was already there (204); 400 address_invalid. Remove with npg_remove_trusted_address.")
+async def npg_add_trusted_address(address: str) -> dict:
+    try:
+        _validate_required("address", address)
+        entry = str(address).strip()
+        c = _get_client()
+        data = await _api(
+            c.post,
+            "/api/v1/system-settings/trusted-addresses",
+            {"address": entry},
+        )
+        if data is None:
+            return {"success": True, "message": f"Trusted address {entry} already present"}
+        return {"success": True, "data": data}
+    except Exception as e:
+        return _error_result(e)
+
+
+@mcp.tool(name="npg_remove_trusted_address", description="TAKE one address off the global trusted list (the list npg_add_trusted_address and npg_update_system_settings global_trusted_ips / global_trusted_hostnames hold). REQUIRED: address (IP, CIDR or domain name). Answers with a confirmation message; upstream 204 also when the address was not there; 400 address_invalid. Confirm the list with npg_get_system_settings.")
+async def npg_remove_trusted_address(address: str) -> dict:
+    try:
+        _validate_required("address", address)
+        entry = str(address).strip()
+        c = _get_client()
+        data = await _api(
+            c.delete,
+            "/api/v1/system-settings/trusted-addresses",
+            body={"address": entry},
+        )
+        return _mutate_result(data, f"Trusted address {entry} removed")
+    except Exception as e:
+        return _error_result(e)
+
 
 @mcp.tool(name="npg_reset_settings", description="Reset global nginx settings to defaults. DESTRUCTIVE — this clears all custom settings.")
 async def npg_reset_settings() -> dict:

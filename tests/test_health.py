@@ -262,7 +262,13 @@ class TestHealthIsNotAnMCPTool:
         # npg_get_dashboard_attention, npg_get_proxy_host_monitor,
         # npg_update_proxy_host_monitor, npg_check_block,
         # npg_enable_proxy_host_https.
-        assert len(names) == 338
+        # 338 → 348: NPG v3.0.0 sync — npg_get_protection_overview,
+        # npg_update_proxy_host_protection, npg_add_proxy_host_priority_address,
+        # npg_remove_proxy_host_priority_address, npg_add_trusted_address,
+        # npg_remove_trusted_address, npg_get_exceptions,
+        # npg_get_waf_observations, npg_get_waf_host_observation,
+        # npg_add_waf_host_exclusions.
+        assert len(names) == 348
 
 
 class TestAccessLogRequestId:
