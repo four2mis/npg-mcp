@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.28.0] - 2026-12-29
+
+### What changed
+- **Upstream NPG v3.0.0 sync** — `swagger.yaml` re-fetched to 3.0.0 (+10 operations / +7 paths, 0 removals: the protection-level API, single-entry priority-address and trusted-address routes, the exceptions reader, WAF observation routes and the bulk WAF host-exclusion route), `npg_mcp/permission_map.py` regenerated for the new routes, and `tool-schemas.yaml` + both READMEs regenerated in the same commit. Tool count 338 → 348, tier counts read 163 / standard 297 / full 348 (`.env.example`, both READMEs and the tests updated together, plus 32 new unit tests).
+- **`npg_list_proxy_hosts` gained a `protection` filter** (`off|minimal|normal|strong|custom|log_only|blocking`) — narrows the list to hosts whose effective protection level matches as nginx runs it; `custom`/`log_only`/`blocking` hide default-inheriting hosts for a token without `waf:read`. All existing parameters behave as before and the description was rewritten in the same commit.
+- **`NPGClient.delete()` accepts an optional JSON `body`** — NPG 3.0.0's single-entry list routes (`DELETE /proxy-hosts/{id}/priority-addresses`, `DELETE /system-settings/trusted-addresses`) carry their entry as `{"address": "..."}`; with no body passed every other DELETE is byte-identical to before.
+- **11 tool descriptions updated for 3.0.0 behavior (no signature change)** — `npg_get_proxy_host` / `npg_get_proxy_host_full` / `npg_bulk_get_proxy_host_full` now document the read-only `protection` block returned beside the stored `waf_*` columns; `npg_get_dashboard_attention` documents the `recorded {count, proxy_host_id, domain}` log-only-WAF rollup; `npg_update_global_waf` documents the HTTP 422 `nginx_refused` rollback answer; `npg_get_global_waf` notes a new install starts with the WAF only logging (`mode=detection`); `npg_list_waf_rules` documents `control=true` marking steering rules; `npg_get_waf_host_config` points at `npg_get_protection_overview` / `npg_add_waf_host_exclusions`; `npg_clear_certificate_error` documents the `certificate:write` requirement; `npg_clone_proxy_host` documents that a load-balanced source's servers are no longer copied in 3.0.0.
+- **Verified on the isolated test stack** — HEAD `98b6a50` was built to a local image (`local/npg-mcp:98b6a50`, in-image `main.py` sha256 byte-identical to HEAD) and exercised through live MCP JSON-RPC against NPG 3.0.1: all 10 new tools plus the `protection` filter, run on a disposable proxy host (protection dry-run → apply → revert to default, priority address add/remove, trusted address add/remove, bulk WAF host exclusions) and deleted afterwards, plus a 5-tool unrelated regression sample — all `success: true`, stack left clean. Local gates: 348 tools, 0 duplicate names, tier counts 163 / 297 / 348 match, `regenerate_all_docs.py --check` exit 0, pytest 1048 passed, ruff / mypy / static_preflight clean.
+
+### What's new
+- `npg_get_protection_overview` — one call for how every proxy host is protected as nginx runs it: the `default` level, `defaults {country, cloud, bots, rate_limit, headers}`, and per-host `protection {level, waf, sensitivity, score, block_exploits, source, since}`.
+- `npg_update_proxy_host_protection` — change the protection of 1-1000 proxy hosts in ONE nginx reload (all or none) via `use_default`, `level` (`off|minimal|normal|strong`), explicit `values`, or `waf=log_only|blocking`; `dry_run=true` plans only, and a 422 `nginx_refused` leaves everything unchanged.
+- `npg_add_proxy_host_priority_address` / `npg_remove_proxy_host_priority_address` — let one address (IP, CIDR or domain name) in on a single host, skipping country/cloud/bot rules (and, unless a name, the WAF); a single-entry write onto the host's geo `allowed_ips`/`allowed_hostnames`.
+- `npg_add_trusted_address` / `npg_remove_trusted_address` — let one address in on EVERY host (skips bans, blocklists, country/cloud/bot rules, rate limits, access lists and maintenance); a single-entry write onto `global_trusted_ips` / `global_trusted_hostnames` that keeps the rest of the list.
+- `npg_get_exceptions` — every allow/exception list in one reading (`kind=trusted|priority|country|access_list|rate_limit|paths|waf_rule|exploit_rule|exploit_paths|bot|sign_in|blocklist`) with `unused` explaining why a row does nothing.
+- `npg_get_waf_observations` / `npg_get_waf_host_observation` — what each host's WAF met in the last 7 days (`would_block`, `matched`, `last_seen`) and the per-host detail with the offending request groups, `verdict` and an `offer {rule_ids, scope_type, scope_value}` you can hand straight to `npg_add_waf_host_exclusions`.
+- `npg_add_waf_host_exclusions` — exclude several WAF rules of one host in one scope in a single nginx reload (bulk `npg_disable_waf_rule`), `scope_type=host|uri|param`.
+
+### Breaking changes
+- **The surfaced tool set grew 338 → 348** and the tier counts moved to read 163 / standard 297 / full 348; `npg_get_protection_overview`, `npg_get_exceptions`, `npg_get_waf_observations` and `npg_get_waf_host_observation` are in the `read` tier, the other six new tools in `standard`.
+- **`npg_clear_certificate_error` now needs `certificate:write`** — upstream 3.0.0 moved `DELETE /certificates/{id}/error` off `certificate:delete`, so a token without it gets upstream 403 and `NPG_TOOL_SCOPE_FILTER` hides the tool.
+- **`npg_clone_proxy_host` no longer copies a load-balanced source's servers** — 3.0.0 upstream behavior change; a cloned host starts with its own upstream configuration.
+
 ## [1.27.1] - 2026-12-27
 
 ### What changed
