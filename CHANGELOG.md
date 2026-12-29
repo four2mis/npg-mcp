@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.28.1] - 2026-12-30
+
+### What changed
+- **Upstream NPG v3.0.1 sync (description-only, no signature change)** — upstream 3.0.1 is a security/maintenance release with no new or removed operations (352 → 352), so no tool was added, removed or retyped; the surfaced tool set stays 348 and tier counts stay read 163 / standard 297 / full 348. `swagger.yaml` was refreshed from upstream tag v3.0.1.
+- **`npg_get_upstream_health` description rewritten** — the previous text ("stored health only, upstream runs no prober, is_healthy/last_check_at are never updated") became false in NPG 3.0.1: each call now dials every server in the pool (TCP connect) and reports `is_healthy` / `healthy_count` / `last_error` / `last_check_at` measured at call time. Servers flagged `is_down` are not tried and count as unhealthy; UDP-host and unix-socket servers count healthy with no `last_check_at`; a dead server can take ~9 s (this fixes upstream #452, where the endpoint answered healthy for a fully dead pool).
+- **`npg_update_proxy_host_upstream` description updated** — upstream 3.0.1 deprecates the `health_check_*` fields (still accepted, still inert), and a value containing whitespace, quotes or `;` now answers upstream 400.
+- **`npg_get_logs` description updated** — since 3.0.1 a WAF-blocked row carries `waf` and `rule_id`, so a block reason of "waf" is no longer reported as reason-less; rows logged before the update keep the old shape.
+- **Verified on the isolated test stack** — HEAD `d307aa2` was built to a local image (`local/npg-mcp:d307aa2`, in-image `main.py` sha256 byte-identical to HEAD) and exercised via live MCP JSON-RPC against the test NPG: `tools/list` serves all three rewritten descriptions at 348 tools, and a disposable proxy host was created → `npg_update_proxy_host_upstream` (two dead servers) → `npg_get_upstream_health` returned `is_healthy: false`, `healthy_count: 0`, `unhealthy_count: 2`, `last_error: "no connection"`, `last_check_at` at call time → `npg_get_logs` ok → host deleted, re-list `total: 0`. Local gates: 348 tools, 0 duplicate names, tier counts 163 / 297 / 348 match, `regenerate_all_docs.py --check` exit 0 (longest description 453 chars), pytest 1048 passed, ruff / mypy / static_preflight clean.
+
+### What's new
+- (none) — this release is an upstream 3.0.1 metadata sync plus three description corrections; no tool, parameter or capability was added.
+
+### Breaking changes
+- (none) — no tool, parameter or default changed; the only behavioral difference comes from upstream NPG 3.0.1 itself (`npg_get_upstream_health` now performs a live probe instead of reporting insert defaults).
+
 ## [1.28.0] - 2026-12-29
 
 ### What changed
