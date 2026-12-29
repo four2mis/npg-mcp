@@ -4085,7 +4085,7 @@ _UPSTREAM_SERVER_FIELDS: tuple[str, ...] = (
     "is_down",
 )
 
-@mcp.tool(name="npg_update_proxy_host_upstream", description="UPDATE upstream/load-balancing for a proxy host (partial: omitted fields keep stored values; the tool GETs the row and re-sends it — endpoint is full-replace). REQUIRED: host_id. Optional: scheme (http/https), servers (FULL-list replace; [{address, port, weight, max_fails, fail_timeout, is_backup, is_down}]), load_balance, keepalive, name (^[A-Za-z0-9_]+$), health_check_* (stored only, no effect: no nginx directive, no prober, inert since 2.76.0).")
+@mcp.tool(name="npg_update_proxy_host_upstream", description="UPDATE upstream/load-balancing for a proxy host (partial: tool GETs the row, merges and re-sends — endpoint is full-replace). REQUIRED: host_id. Optional: scheme (http/https), servers (FULL-list replace; [{address, port, weight, max_fails, fail_timeout, is_backup, is_down}]), load_balance, keepalive, name (^[A-Za-z0-9_]+$), health_check_* (stored only, no effect; deprecated 3.0.1, still accepted). Whitespace/quotes/; in a value → 400.")
 async def npg_update_proxy_host_upstream(host_id: str | int, scheme: str | None = None, servers: list[dict] | None = None, load_balance: str | None = None, health_check_enabled: bool | None = None, health_check_path: str | None = None, health_check_interval: int | None = None, health_check_timeout: int | None = None, health_check_expected_status: int | None = None, keepalive: int | None = None, name: str | None = None) -> dict:
     try:
         _validate_id("host_id", host_id)
@@ -5244,7 +5244,7 @@ async def npg_get_waf_host_observation(host_id: str | int, expand: bool = False)
 
 # ── Logs ──────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_logs", description="GET logs. log_type=access|error|modsec|stream; sort_by any enum column (timestamp needs as_of); sort_order asc|desc; limit<=200/offset, cursor=default sort. block_reason='blocked'(any)|none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; other filters: see schema. Unknown enum/verb/status is REJECTED with accepted values (the API drops it → UNFILTERED). expand lifts cap.")
+@mcp.tool(name="npg_get_logs", description="GET logs. log_type=access|error|modsec|stream; sort_by any enum column (timestamp needs as_of); sort_order asc|desc; limit<=200/offset, cursor=default sort. block_reason='blocked'(any)|none|waf|bot_filter|rate_limit|geo_block|exploit_block|banned_ip|uri_block|cloud_provider_*|access_denied|filter_subscription; other filters: see schema. Unknown enum is REJECTED (API drops it → UNFILTERED). expand lifts cap. 3.0.1+: a WAF block row has waf + rule_id.")
 async def npg_get_logs(
     host: str | None = None,
     status: int | None = None,
@@ -6333,7 +6333,7 @@ async def npg_delete_global_uri_block_rule(rule_id: str | int) -> dict:
 
 # ── Upstream Health ────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_get_upstream_health", description="GET the STORED health status of an upstream pool. Upstream runs no prober (its health_check_* settings are inert: never rendered into nginx, is_healthy/last_check_at are never updated), so this reports insert defaults, not a live check. REQUIRED: upstream_id (UUID string). expand=true lifts the result cap.")
+@mcp.tool(name="npg_get_upstream_health", description="LIVE health check of an upstream pool: since NPG 3.0.1 each call dials every pool server (TCP connect) and reports is_healthy/healthy_count/last_error/last_check_at measured now. is_down servers are not tried and count unhealthy; UDP-host and unix-socket servers count healthy with no last_check_at. A dead server can take ~9 s. REQUIRED: upstream_id (UUID). expand lifts the cap.")
 async def npg_get_upstream_health(upstream_id: str, expand: bool = False) -> dict:
     try:
         _validate_id("upstream_id", upstream_id)
