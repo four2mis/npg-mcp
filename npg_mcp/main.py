@@ -1433,7 +1433,7 @@ async def npg_get_proxy_host_by_domain(domain: str, expand: bool = False) -> dic
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_precheck_proxy_host", description="PREVIEW what creating a web host with these names and this backend would meet — changes nothing. REQUIRED: domain_names (<=20), backend '[http://|https://]host[:port]' (no scheme tries both). Returns names[] (valid, taken_by, resolves), https.method (existing|web|dns|self_signed|none) and backend.answers. Next: npg_create_proxy_host / npg_enable_proxy_host_https.")
+@mcp.tool(name="npg_precheck_proxy_host", description="PREVIEW what creating a web host with these names and this backend would meet — changes nothing. REQUIRED: domain_names (<=20), backend '[http://|https://]host[:port]' (no scheme tries both). Returns names[] (valid, taken_by, resolves), https.method (existing|web|dns|self_signed|none) and backend.answers. The backend check sends the first non-wildcard domain as Host/TLS SNI. Next: npg_create_proxy_host / npg_enable_proxy_host_https.")
 async def npg_precheck_proxy_host(domain_names: list[str], backend: str) -> dict:
     try:
         _validate_required("domain_names", domain_names)
@@ -3703,7 +3703,7 @@ async def npg_bulk_renew_certificates(cert_ids: list[str | int]) -> dict:
 
 # ── Nginx ─────────────────────────────────────────────────────────────
 
-@mcp.tool(name="npg_probe_upstream", description="PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when unreachable (failure is DATA, not a tool error). A loopback forward_host (127.0.0.1, ::1, localhost) is dialled from inside nginx — the API container cannot answer for it. Full test: npg_test_proxy_host.")
+@mcp.tool(name="npg_probe_upstream", description="PROBE only the proxy host's upstream connectivity (POST /test/proxy-host/{id}) — fast HEAD/dial, no SSL/cache/header findings. REQUIRED: host_id. Returns 200 with status ok|error even when unreachable (failure is DATA, not a tool error). Sends the host's first non-wildcard domain as Host/TLS SNI. A loopback forward_host (127.0.0.1, ::1, localhost) is dialled from inside nginx — the API container cannot answer for it. Full test: npg_test_proxy_host.")
 async def npg_probe_upstream(host_id: str | int) -> dict:
     """Lightweight upstream-only connectivity probe (5s timeout)."""
     try:
@@ -3714,7 +3714,7 @@ async def npg_probe_upstream(host_id: str | int) -> dict:
     except Exception as e:
         return _error_result(e)
 
-@mcp.tool(name="npg_bulk_probe_upstreams", description="PROBE upstream reachability across MANY hosts in one call (POST /test/proxy-host/{id}: HEAD, TLS verify off, 5s timeout; private IPs retried inside nginx). REQUIRED: host_ids (max 50). status ok|error is DATA — an unreachable backend is NOT success:false; only transport/404s reach hosts_failed, and dead[] lists status=error hosts. One bad host never aborts. Loopback forward_host is dialled inside nginx: can read false-red. Single: npg_probe_upstream.")
+@mcp.tool(name="npg_bulk_probe_upstreams", description="PROBE upstream reachability across MANY hosts in one call (POST /test/proxy-host/{id}: HEAD, TLS verify off, 5s timeout; private IPs retried in nginx; Host/TLS SNI = first non-wildcard domain). REQUIRED: host_ids (max 50). status ok|error is DATA — unreachable is NOT success:false; only transport/404s reach hosts_failed. One bad host never aborts. Loopback forward_host dials in nginx: can read false-red. Single: npg_probe_upstream.")
 async def npg_bulk_probe_upstreams(host_ids: list[str | int]) -> dict:
     """Probe many hosts' upstream reachability with bounded concurrency."""
     try:
