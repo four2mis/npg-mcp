@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.28.2] - 2026-12-31
+
+### What changed
+- **Upstream NPG v3.0.2 sync (description-only, no signature change)** — upstream 3.0.2 adds, removes and retypes no operation and changes no request model, so `swagger.yaml` was refreshed for the `info.version` bump only; the surfaced tool set stays 348 and tier counts stay read 163 / standard 297 / full 348.
+- **Three probe-tool descriptions now document the Host/TLS SNI behavior** — `npg_precheck_proxy_host`, `npg_probe_upstream` and `npg_bulk_probe_upstreams` state that the backend check / dial sends the first non-wildcard domain as the `Host` header and TLS SNI, so a wildcard-only or non-public name no longer reads as an unexplained backend failure. No parameter was added, removed or retyped.
+- **Verified on the isolated test stack** — HEAD `15a74d3` was built to a local image (`local/npg-mcp:15a74d3`, in-image `main.py` sha256 byte-identical to HEAD) and exercised via live MCP JSON-RPC against test NPG 3.0.2 on 127.0.0.1:9081: `tools/list` serves all three rewritten descriptions at 348 tools, and a disposable `verify-302.test` host was created → `npg_precheck_proxy_host` (`backend.answers: true`) → `npg_probe_upstream` (`status: ok`) → `npg_bulk_probe_upstreams` (`hosts_failed: []`, `dead: []`) → deleted (re-GET 404, 0 hosts left). A 7-tool regression sample (`npg_list_proxy_hosts`, `npg_get_dashboard_attention`, `npg_check_block`, `npg_get_waf_observations`, `npg_get_system_settings`, `npg_get_instance`, `npg_get_health`) all returned `success: true`. Local gates: 348 tools, 0 duplicate names, tier counts 163 / 297 / 348 match, `regenerate_all_docs.py --check` exit 0 (longest description 460 chars), pytest 1048 passed.
+
+### What's new
+- (none) — this release is an upstream 3.0.2 metadata sync plus three description corrections; no tool, parameter or capability was added.
+
+### Breaking changes
+- (none) — no tool, parameter or default changed.
+
 ## [1.28.1] - 2026-12-30
 
 ### What changed
